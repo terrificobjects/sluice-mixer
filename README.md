@@ -1,54 +1,73 @@
-# Sluice – KDE edition
+# Sluice
 
-A Voicemeeter-style strip-and-bus mixer for PipeWire, ported from the GNOME
-(GTK 4) version (kept in `~/Projects/sluice-mixer-gnome`) to KDE Plasma / Qt 6.
+A Voicemeeter-style strip-and-bus audio mixer for **PipeWire** on **KDE Plasma**
+(Qt 6). Route every app, mic and virtual device where you want it, with faders,
+mute/solo and live meters.
 
 ```
- app ──▶ Virtual A1/A2/A3 ──▶ [strip fader] ──A1──▶ [bus A1] ──▶ Arctis
- mic ──▶ [hw strip fader] ──────────────────B1──▶ [bus B1] ──▶ Virtual B1 ──▶ Discord / OBS
+ app ──▶ Virtual A1/A2/A3 ──▶ [strip] ──A1──▶ [bus A1] ──▶ headphones
+                                     ──A2──▶ [bus A2] ──▶ speakers
+ mic ──▶ [hardware strip] ──────────B1──▶ [bus B1] ──▶ Virtual B1 ──▶ Discord / OBS
 ```
 
-## The devices
+by nissanalgaib
 
-`~/.config/pipewire/pipewire.conf.d/10-sluice-virtual-devices.conf` creates:
-
-| Device | Kind | Use |
-|---|---|---|
-| Virtual A1, A2, A3 | virtual outputs (`Audio/Sink`) | apps play into these |
-| Virtual B1, B2, B3 | virtual inputs (`Audio/Source/Virtual`) | apps record from these |
-
-Hardware buses A1–A5 are your real outputs (picked under *Hardware Out*).
-
-## Choosing input/output per app (like Windows 11)
-
-Three equivalent ways – they all set the same WirePlumber preference, which
-is remembered per app:
-
-* **Plasma audio applet** (speaker icon in the panel) → *Applications* tab →
-  the device menu next to each app (playback and recording streams).
-* **Sluice → Apps** button (or the tray icon → *Apps*).
-* `pavucontrol` → *Playback* / *Recording* tabs.
-
-For recording, pick **Virtual B1/B2/B3** as the app's input (e.g. Discord's
-input device), and in Sluice press **B1/B2/B3** on the strips you want it to hear.
-
-## Mixer
-
-Same as the original: hardware input strips, virtual input strips (one per
-Virtual A device), A/B route buttons, faders (-60…+12 dB; double-click or
-Ctrl+click = 0 dB; scroll = fine), Mute/Solo, master section with one fader
-per bus, live meters. Closing the window keeps it in the system tray; routing
-runs in `sluice-engine.service` and works without the window at all.
-
-## Install / update / remove
+## Install (Arch Linux)
 
 ```bash
-./install.sh
-./uninstall.sh        # --purge also removes ~/.config/sluice
-journalctl --user -u sluice-engine -f
+git clone https://github.com/@GHUSER@/@REPO@.git
+cd @REPO@/packaging/arch
+makepkg -si
 ```
 
-Requires `pyside6` and `python-gobject` (pacman). The engine (`engine.py`,
-`graph.py`, `common.py`) and the C meter are unchanged from the GNOME version;
-`qt_gui.py` replaces `gui.py`, and the tray icon replaces the GNOME Shell
-extension.
+Then open **Sluice** from the app menu. A setup window asks before each step,
+and none of them need admin rights:
+
+1. **Create the virtual devices**: Virtual A1–A3 (outputs apps play into) and
+   Virtual B1–B3 (microphones apps record from). Restarts the audio system
+   once, about 2 seconds of silence.
+2. **Run the routing engine** (`sluice-engine`, a systemd *user* service) now and
+   at every login.
+3. **Tray icon at login.**
+4. **Make Virtual A1 the default output**, so app sound goes through Sluice.
+
+Prefer the terminal? Run `sluice-setup` (or `sluice-setup --yes`).
+Check with `sluice-setup --status`; undo with `sluice-setup --undo`.
+
+Other distros: `./install.sh` installs for your user only (needs
+`python-gobject`, `pyside6`, `gcc`, `pkg-config` and PipeWire development files),
+then runs the same setup.
+
+## Using it
+
+* **Mixer tab**: hardware inputs (mics), virtual inputs (Virtual A1–A3), and the
+  master section. The A/B buttons on a strip send it to buses; A buses are your
+  real outputs (pick them under *Hardware Out*), B buses are the virtual mics.
+* **Apps tab**: add installed apps with **Add app…** and choose each app's
+  output and input. Sluice applies the choice every time the app plays or
+  records, also after a reboot. When two or more windows of an app play at once
+  (two browser tabs, say), each gets its own row with its own device.
+  Uninstalled apps drop off the list by themselves.
+* **⟳ Reset** on any strip or bus reopens its device, for when a USB interface
+  goes silent. ☰ → *Reset all devices* does all of them.
+* ☰ → **Settings…**: number of strips and buses, and how long a stopped
+  window keeps its row.
+* The window follows Plasma's light or dark colour scheme.
+
+Routing lives in the engine, so closing the window (or quitting) keeps your sound
+working. ☰ → *Restart routing engine* if something looks stuck.
+
+## Files
+
+| What | Where |
+|---|---|
+| Your mixer settings | `~/.config/sluice/state.json` |
+| Virtual devices | `~/.config/pipewire/pipewire.conf.d/10-sluice-virtual-devices.conf` |
+| Engine log | `journalctl --user -u sluice-engine` |
+
+## Uninstall
+
+```bash
+sluice-setup --undo        # per user: devices, engine, tray icon
+sudo pacman -R sluice-mixer
+```

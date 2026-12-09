@@ -5,7 +5,7 @@ systemctl --user disable --now sluice-engine.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/sluice-engine.service"
 systemctl --user daemon-reload
 pkill -f 'python3 -m sluice.qt_gui' 2>/dev/null || true
-rm -f "$HOME/.local/bin/sluice" "$HOME/.local/bin/sluice-engine" \
+rm -f "$HOME/.local/bin/sluice" "$HOME/.local/bin/sluice-engine" "$HOME/.local/bin/sluice-setup" \
       "$HOME/.local/share/applications/io.sluice.Mixer.desktop" \
       "$HOME/.config/autostart/io.sluice.Mixer-tray.desktop" \
       "$HOME/.local/share/icons/hicolor/scalable/apps/io.sluice.Mixer.svg"

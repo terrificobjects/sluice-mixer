@@ -1,0 +1,18 @@
+post_install() {
+    echo ""
+    echo "  Sluice is installed. To finish, each user opens 'Sluice' from the app"
+    echo "  menu (a setup window asks before changing anything), or runs:"
+    echo "      sluice-setup"
+    echo "  That adds the virtual devices (Virtual A1-A3, B1-B3), starts the"
+    echo "  routing engine for your user, and adds the tray icon."
+    echo ""
+}
+
+post_upgrade() {
+    echo "  Restart the routing engine to use the new version:"
+    echo "      systemctl --user restart sluice-engine"
+}
+
+pre_remove() {
+    echo "  Before removing, each user can undo their setup with: sluice-setup --undo"
+}

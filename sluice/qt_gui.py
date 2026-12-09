@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
 
 from . import __version__
 from . import apprules as AR
+from . import setup as SETUP
 from . import common as C
 from .meters import MeterHelper
 
@@ -49,40 +50,93 @@ STRIP_MARGIN = 10
 COMBO_W = 260  # app output/input pickers
 STRIP_W = ROUTE_COLS * BTN_W + (ROUTE_COLS - 1) * BTN_GAP + 2 * STRIP_MARGIN + 2  # +2: 1px frame border
 
+THEMES = {
+    "dark": dict(
+        window="#15171c", text="#dfe3ea", section="#1c1f26", section_border="#2a2f3a",
+        muted="#8a93a6", faint="#6b7486", strip="#232733", strip_border="#303644",
+        vstrip="#232a33", vstrip_border="#2f4152", bus="#262331", bus_border="#3a3350",
+        base="#11131a", focus="#4b84d6", button="#2d3240", button_border="#3b4252",
+        button_hover="#363c4c", groove="#0e1015", handle="#c9ced8", handle_border="#6d7484",
+        handle_hover="#ffffff", winrow="#1e222c", winrow_border="#343b4b",
+        banner_bg="#5a2a1f", banner_fg="#ffd9cf", highlight="#3b5f99",
+        good="#7fd69a", warn="#d6b35a", bad="#e05555", ok_dot="#44b072",
+        busA="#7fd69a", busB="#7fb0f0", meter_bg="#0a0d12", tooltip="#232733"),
+    "light": dict(
+        window="#eef0f4", text="#1d2230", section="#f8f9fb", section_border="#cfd4de",
+        muted="#5b6475", faint="#8a92a3", strip="#ffffff", strip_border="#cdd3dd",
+        vstrip="#f3f7fc", vstrip_border="#b9cbe0", bus="#f6f3fb", bus_border="#cdc3e2",
+        base="#ffffff", focus="#3a74c9", button="#e4e7ee", button_border="#bfc6d3",
+        button_hover="#d7dce6", groove="#c9ced8", handle="#fdfdfe", handle_border="#7d8597",
+        handle_hover="#ffffff", winrow="#f1f3f7", winrow_border="#c3c9d5",
+        banner_bg="#f8dcd3", banner_fg="#6b1d0d", highlight="#7aa5e6",
+        good="#1f8a4c", warn="#9a6b00", bad="#c62f2f", ok_dot="#2e9d5a",
+        busA="#1f8a4c", busB="#2f68b8", meter_bg="#1b1f27", tooltip="#ffffff"),
+}
+T = dict(THEMES["dark"])   # the active theme; SluiceApp.apply_theme() swaps it
+
 STYLE = """
-QMainWindow, QDialog { background: #15171c; }
-QWidget { color: #dfe3ea; font-size: 10pt; }
-QFrame#section { background: #1c1f26; border: 1px solid #2a2f3a; border-radius: 8px; }
-QLabel#sectionTitle { color: #8a93a6; font-weight: 600; letter-spacing: 1px; font-size: 8.5pt; }
-QFrame#strip { background: #232733; border: 1px solid #303644; border-radius: 6px; }
-QFrame#strip[kind="virtual"] { background: #232a33; border-color: #2f4152; }
-QFrame#bus { background: #262331; border: 1px solid #3a3350; border-radius: 6px; }
-QLineEdit#stripTitle { background: transparent; border: none; font-weight: 600;
-    qproperty-alignment: AlignCenter; }
-QLineEdit#stripTitle:focus { background: #11131a; border: 1px solid #4b84d6; }
-QLabel#stripSub { color: #8a93a6; font-size: 8.5pt; }
-QLabel#stripSub[apps="true"] { color: #7fd69a; }
-QLabel#busName { font-weight: 700; font-size: 12pt; }
-QLabel#busDev, QLabel#dbReadout { color: #9aa3b5; font-size: 8.5pt; }
-QToolButton { background: #2d3240; border: 1px solid #3b4252; border-radius: 4px;
-    padding: 0px; font-size: 10pt; }
-QToolButton:hover { background: #363c4c; }
-QToolButton#busA:checked { background: #2e7d4f; border-color: #44b072; color: white; }
-QToolButton#busB:checked { background: #2c5f9e; border-color: #4b84d6; color: white; }
-QToolButton#mute:checked { background: #b23a3a; border-color: #e05555; color: white; }
-QToolButton#mute[soloMuted="true"] { border: 2px solid #e05555; }
-QToolButton#solo:checked { background: #b8932a; border-color: #e3bd4a; color: #111; }
-QComboBox { background: #2d3240; border: 1px solid #3b4252; border-radius: 4px; padding: 2px 6px; }
-QComboBox QAbstractItemView { background: #232733; selection-background-color: #3b5f99; }
-QSlider::groove:vertical { background: #0e1015; width: 6px; border-radius: 3px; }
-QSlider::handle:vertical { background: #c9ced8; border: 1px solid #6d7484; height: 22px;
-    margin: 0 -9px; border-radius: 3px; }
-QSlider::handle:vertical:hover { background: #ffffff; }
-QFrame#windowRow { background: #1e222c; border: 1px dashed #343b4b; border-radius: 6px; }
-QLabel#banner { background: #5a2a1f; color: #ffd9cf; padding: 6px 10px; border-radius: 6px; }
-QPushButton { background: #2d3240; border: 1px solid #3b4252; border-radius: 4px; padding: 4px 10px; }
-QPushButton:hover { background: #363c4c; }
+QMainWindow, QDialog {{ background: {window}; }}
+QWidget {{ color: {text}; font-size: 10pt; }}
+QFrame#section {{ background: {section}; border: 1px solid {section_border}; border-radius: 8px; }}
+QLabel#sectionTitle {{ color: {muted}; font-weight: 600; letter-spacing: 1px; font-size: 8.5pt; }}
+QFrame#strip {{ background: {strip}; border: 1px solid {strip_border}; border-radius: 6px; }}
+QFrame#strip[kind="virtual"] {{ background: {vstrip}; border-color: {vstrip_border}; }}
+QFrame#bus {{ background: {bus}; border: 1px solid {bus_border}; border-radius: 6px; }}
+QLineEdit#stripTitle {{ background: transparent; border: none; font-weight: 600;
+    qproperty-alignment: AlignCenter; }}
+QLineEdit#stripTitle:focus {{ background: {base}; border: 1px solid {focus}; }}
+QLineEdit#stripTitle[missing="true"] {{ color: {faint}; }}
+QLabel#stripSub {{ color: {muted}; font-size: 8.5pt; }}
+QLabel#stripSub[apps="true"] {{ color: {good}; }}
+QLabel#busName {{ font-weight: 700; font-size: 12pt; }}
+QLabel#busName[bank="A"] {{ color: {busA}; }}
+QLabel#busName[bank="B"] {{ color: {busB}; }}
+QLabel#busDev, QLabel#dbReadout {{ color: {muted}; font-size: 8.5pt; }}
+QLabel[tone="muted"] {{ color: {muted}; }}
+QLabel[tone="faint"] {{ color: {faint}; }}
+QLabel[tone="good"] {{ color: {good}; }}
+QLabel[tone="warn"] {{ color: {warn}; }}
+QLabel[tone="busA"] {{ color: {busA}; font-weight: 700; min-width: 26px; }}
+QLabel[small="true"] {{ font-size: 8.5pt; }}
+QLabel[bold="true"] {{ font-weight: 600; }}
+QLabel#engineDot[up="true"] {{ color: {ok_dot}; }}
+QLabel#engineDot[up="false"] {{ color: {bad}; }}
+QLabel#arrow {{ color: {faint}; font-size: 13pt; }}
+QToolButton {{ background: {button}; border: 1px solid {button_border}; border-radius: 4px;
+    padding: 0px; font-size: 10pt; }}
+QToolButton:hover {{ background: {button_hover}; }}
+QToolButton#busA:checked {{ background: #2e7d4f; border-color: #44b072; color: white; }}
+QToolButton#busB:checked {{ background: #2c5f9e; border-color: #4b84d6; color: white; }}
+QToolButton#mute:checked {{ background: #b23a3a; border-color: #e05555; color: white; }}
+QToolButton#mute[soloMuted="true"] {{ border: 2px solid #e05555; }}
+QToolButton#solo:checked {{ background: #b8932a; border-color: #e3bd4a; color: #111; }}
+QComboBox {{ background: {button}; border: 1px solid {button_border}; border-radius: 4px; padding: 2px 6px; }}
+QComboBox QAbstractItemView {{ background: {strip}; selection-background-color: {highlight}; }}
+QSlider::groove:vertical {{ background: {groove}; width: 6px; border-radius: 3px; }}
+QSlider::handle:vertical {{ background: {handle}; border: 1px solid {handle_border}; height: 22px;
+    margin: 0 -9px; border-radius: 3px; }}
+QSlider::handle:vertical:hover {{ background: {handle_hover}; }}
+QFrame#windowRow {{ background: {winrow}; border: 1px dashed {winrow_border}; border-radius: 6px; }}
+QLabel#banner {{ background: {banner_bg}; color: {banner_fg}; padding: 6px 10px; border-radius: 6px; }}
+QPushButton {{ background: {button}; border: 1px solid {button_border}; border-radius: 4px; padding: 4px 10px; }}
+QPushButton:hover {{ background: {button_hover}; }}
+QListWidget#appList {{ background: {base}; border: 1px solid {section_border}; }}
+QListWidget#appList::item {{ padding: 5px; }}
+QToolTip {{ background: {tooltip}; color: {text}; border: 1px solid {section_border}; }}
 """
+
+
+def set_tone(w, tone=None, small=None, bold=None):
+    """Colour a label by role so it follows light/dark mode."""
+    if tone is not None:
+        w.setProperty("tone", tone)
+    if small is not None:
+        w.setProperty("small", small)
+    if bold is not None:
+        w.setProperty("bold", bold)
+    w.style().unpolish(w)
+    w.style().polish(w)
+
 
 
 def fmt_db(db):
@@ -158,7 +212,7 @@ class LevelMeter(QWidget):
         w, h = self.width(), self.height()
         gap = 2
         bw = (w - gap) / 2
-        p.fillRect(self.rect(), QColor(10, 13, 18))
+        p.fillRect(self.rect(), QColor(T["meter_bg"]))
         alpha = 90 if self.dimmed else 255
         for i in range(2):
             x = i * (bw + gap)
@@ -457,7 +511,8 @@ class Strip(QFrame):
                 self.sub.setProperty("apps", bool(apps))
                 repolish(self.sub)
             present = True
-        self.title.setStyleSheet("" if present else "color: #6b7280;")
+        self.title.setProperty("missing", not present)
+        repolish(self.title)
         self.fader.meter.dimmed = eff_mute
         solo_muted = bool(eff_mute and not s["mute"])
         if self.mute.property("soloMuted") != solo_muted:
@@ -479,7 +534,7 @@ class BusStrip(QFrame):
         self.name = QLabel(bid)
         self.name.setObjectName("busName")
         self.name.setAlignment(Qt.AlignCenter)
-        self.name.setStyleSheet("color: #7fd69a;" if bid.startswith("A") else "color: #7fb0f0;")
+        self.name.setProperty("bank", bid[0])
         lay.addWidget(self.name)
         self.dev = QLabel()
         self.dev.setObjectName("busDev")
@@ -599,10 +654,10 @@ class AppRow(QFrame):
         names = QVBoxLayout()
         names.setSpacing(2)
         self.name = QLabel(rule["name"])
-        self.name.setStyleSheet("font-weight: 600;")
+        set_tone(self.name, bold=True)
         names.addWidget(self.name)
         self.status = QLabel()
-        self.status.setStyleSheet("color: #8a93a6; font-size: 8.5pt;")
+        set_tone(self.status, "muted", small=True)
         names.addWidget(self.status)
         h.addLayout(names, 1)
         for label, kind in (("Output", "out"), ("Input", "in")):
@@ -633,8 +688,7 @@ class AppRow(QFrame):
             ins = ", ".join(device_label(snap, d) for d in st.get("inputs", [])) or "…"
             bits.append(f"● recording from {ins}")
         self.status.setText("   ".join(bits) if bits else "not playing right now – settings apply when it does")
-        self.status.setStyleSheet("color: #7fd69a; font-size: 8.5pt;" if bits
-                                  else "color: #8a93a6; font-size: 8.5pt;")
+        set_tone(self.status, "good" if bits else "muted")
         self.out_combo.update_choices(device_choices(snap, "out"), rule.get("output"))
         self.in_combo.update_choices(device_choices(snap, "in"), rule.get("input"))
 
@@ -650,14 +704,14 @@ class WindowRow(QFrame):
         h.setContentsMargins(58, 4, 12, 4)
         h.setSpacing(12)
         arrow = QLabel("↳")
-        arrow.setStyleSheet("color: #6b7486; font-size: 13pt;")
+        arrow.setObjectName("arrow")
         h.addWidget(arrow)
         names = QVBoxLayout()
         names.setSpacing(1)
         self.name = QLabel()
         names.addWidget(self.name)
         self.status = QLabel()
-        self.status.setStyleSheet("color: #8a93a6; font-size: 8.5pt;")
+        set_tone(self.status, "muted", small=True)
         names.addWidget(self.status)
         h.addLayout(names, 1)
         col = QVBoxLayout()
@@ -687,11 +741,11 @@ class WindowRow(QFrame):
         if row["active"]:
             cur = ", ".join(device_label(snap, d) for d in row["current"]) or "…"
             self.status.setText(("playing on " if self.dir == "out" else "recording from ") + cur)
-            self.status.setStyleSheet("color: #7fd69a; font-size: 8.5pt;")
+            set_tone(self.status, "good")
         else:
             self.status.setText(f"stopped – this row closes in {row['expires_in']} s "
                                 "unless it plays again")
-            self.status.setStyleSheet("color: #d6b35a; font-size: 8.5pt;")
+            set_tone(self.status, "warn")
         kind = "out" if self.dir == "out" else "in"
         default = rule.get("output" if kind == "out" else "input")
         dl = device_label(snap, default) if default else "System default"
@@ -716,8 +770,7 @@ class AddAppDialog(QDialog):
         self.list = QListWidget()
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.setIconSize(QSize(28, 28))
-        self.list.setStyleSheet("QListWidget { background: #11131a; border: 1px solid #2a2f3a; }"
-                                "QListWidget::item { padding: 5px; }")
+        self.list.setObjectName("appList")
         lay.addWidget(self.list, 1)
         for a in AR.installed_apps():
             if a["desktop_id"] in exclude:
@@ -768,7 +821,7 @@ class AppsPanel(QWidget):
                       "time the app plays or records, and keeps them after restarts. "
                       "“System default” leaves that side alone.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #8a93a6;")
+        set_tone(hint, "muted")
         top.addWidget(hint, 1)
         add = QPushButton("Add app…")
         add.setIcon(QIcon.fromTheme("list-add"))
@@ -806,7 +859,8 @@ class AppsPanel(QWidget):
         scroll.setWidget(self.rows_widget)
         sl.addWidget(scroll, 1)
         self.empty = QLabel("No apps yet. Click “Add app…” to pick from your installed apps.")
-        self.empty.setStyleSheet("color: #8a93a6; padding: 16px;")
+        set_tone(self.empty, "muted")
+        self.empty.setContentsMargins(16, 16, 16, 16)
         sl.addWidget(self.empty)
         outer.addWidget(sec, 1)
 
@@ -875,6 +929,97 @@ class AppsPanel(QWidget):
                 self.unlisted_rows.addWidget(b)
             self.unlisted_rows.addStretch(1)
         self.unlisted_box.setVisible(bool(unlisted))
+
+
+class SetupDialog(QDialog):
+    """First-run setup: asks before each per-user step (see sluice/setup.py)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Set up Sluice")
+        self.setWindowIcon(app_icon())
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        head = QLabel("<b>Welcome to Sluice.</b> Choose what to set up for your user. "
+                      "Nothing here needs admin rights.")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        self.boxes, self.results = {}, {}
+        for st in SETUP.STEPS:
+            done = st["done"]()
+            cb = QCheckBox(st["title"] + ("   ✔ already done" if done else ""))
+            cb.setChecked(not done)
+            cb.setEnabled(not done)
+            f = cb.font()
+            f.setBold(True)
+            cb.setFont(f)
+            lay.addWidget(cb)
+            d = QLabel(st["detail"])
+            d.setWordWrap(True)
+            d.setContentsMargins(24, 0, 0, 0)
+            set_tone(d, "muted", small=True)
+            lay.addWidget(d)
+            r = QLabel()
+            r.setContentsMargins(24, 0, 0, 0)
+            r.hide()
+            lay.addWidget(r)
+            self.boxes[st["id"]], self.results[st["id"]] = cb, r
+        self.status = QLabel()
+        set_tone(self.status, "muted")
+        lay.addWidget(self.status)
+        bb = QDialogButtonBox()
+        self.go = bb.addButton("Set up", QDialogButtonBox.AcceptRole)
+        self.later = bb.addButton("Not now", QDialogButtonBox.RejectRole)
+        self.go.clicked.connect(self._run)
+        self.later.clicked.connect(self.reject)
+        lay.addWidget(bb)
+        self.bb = bb
+        self._queue = []
+        self._thread = None
+        if not any(cb.isEnabled() for cb in self.boxes.values()):
+            self.status.setText("Everything is already set up.")
+            self.go.hide()
+            self.later.setText("Close")
+
+    def _run(self):
+        import threading
+        ids = [k for k, cb in self.boxes.items() if cb.isEnabled() and cb.isChecked()]
+        if not ids:
+            SETUP.mark_done([])
+            self.accept()
+            return
+        for cb in self.boxes.values():
+            cb.setEnabled(False)
+        self.go.setEnabled(False)
+        self.later.setEnabled(False)
+        self.status.setText("Working… (the sound may drop for a moment)")
+
+        def work():
+            res = SETUP.apply_steps(ids, report=lambda *_: None)
+            self._queue.append(res)
+        self._thread = threading.Thread(target=work, daemon=True)
+        self._thread.start()
+        self._poll = QTimer(self, interval=150)
+        self._poll.timeout.connect(self._check)
+        self._poll.start()
+
+    def _check(self):
+        if not self._queue:
+            return
+        self._poll.stop()
+        res = self._queue.pop()
+        failed = False
+        for k, err in res.items():
+            r = self.results[k]
+            r.setText("✔ done" if err is None else f"✘ {err}")
+            set_tone(r, "good" if err is None else "warn")
+            r.show()
+            failed = failed or err is not None
+        self.status.setText("Some steps failed; you can retry from ☰ → Setup…" if failed
+                            else "All set. Sluice is ready.")
+        self.later.setText("Close")
+        self.later.setEnabled(True)
 
 
 class LayoutDialog(QDialog):
@@ -982,6 +1127,7 @@ class MixerWindow(QMainWindow):
         bar.addWidget(title)
         bar.addStretch(1)
         self.engine_dot = QLabel("●")
+        self.engine_dot.setObjectName("engineDot")
         bar.addWidget(self.engine_dot)
         menu_btn = QToolButton()
         menu_btn.setIcon(QIcon.fromTheme("application-menu"))
@@ -989,6 +1135,7 @@ class MixerWindow(QMainWindow):
         menu_btn.setObjectName("menu")
         m = QMenu(menu_btn)
         m.addAction("Settings…", self.show_layout_dialog)
+        m.addAction("Setup…", lambda: SetupDialog(self).exec())
         m.addAction("Open qpwgraph", self.open_qpwgraph)
         m.addAction("Open Volume Control (pavucontrol)", self.open_pavucontrol)
         m.addAction("Reset all devices", self.reset_all)
@@ -1069,12 +1216,12 @@ class MixerWindow(QMainWindow):
         if not lay["virtual_strips"]:
             hint = QLabel("No virtual output devices found.\n"
                           "Virtual sinks you create in PipeWire\nshow up here.")
-            hint.setStyleSheet("color: #8a93a6;")
+            set_tone(hint, "muted")
             self.virtual_section.box.addWidget(hint)
         for bid in lay["hw_buses"]:
             row = QHBoxLayout()
             lab = QLabel(bid)
-            lab.setStyleSheet("font-weight: 700; color: #7fd69a; min-width: 26px;")
+            set_tone(lab, "busA")
             row.addWidget(lab)
             picker = DevicePicker(lambda n, b=bid: self.send({"buses": {b: {"device": n}}}))
             picker.setMinimumContentsLength(14)
@@ -1148,7 +1295,8 @@ class MixerWindow(QMainWindow):
 
     def set_engine_up(self, up):
         self.banner.setVisible(not up)
-        self.engine_dot.setStyleSheet("color: #44b072;" if up else "color: #e05555;")
+        self.engine_dot.setProperty("up", bool(up))
+        repolish(self.engine_dot)
         self.engine_dot.setToolTip("Routing engine running" if up
                                    else "Routing engine not running")
 
@@ -1254,7 +1402,7 @@ class MixerWindow(QMainWindow):
             "Hardware and virtual inputs, A (hardware) and B (virtual) buses, "
             "faders, mute/solo and live meters.<br><br>"
             "Routing runs in <tt>sluice-engine.service</tt> and keeps working "
-            "with this window closed.")
+            "with this window closed.<br><br>by nissanalgaib")
 
     def show_layout_dialog(self):
         if self.snap:
@@ -1418,21 +1566,35 @@ class SluiceApp(QApplication):
         self.setDesktopFileName(C.APP_ID)
         self.setQuitOnLastWindowClosed(False)
         self.setStyle("Fusion")
-        pal = QPalette()
-        for role, col in ((QPalette.Window, "#15171c"), (QPalette.WindowText, "#dfe3ea"),
-                          (QPalette.Base, "#11131a"), (QPalette.AlternateBase, "#1c1f26"),
-                          (QPalette.Text, "#dfe3ea"), (QPalette.Button, "#2d3240"),
-                          (QPalette.ButtonText, "#dfe3ea"), (QPalette.Highlight, "#3b5f99"),
-                          (QPalette.HighlightedText, "#ffffff"), (QPalette.ToolTipBase, "#232733"),
-                          (QPalette.ToolTipText, "#dfe3ea")):
-            pal.setColor(role, QColor(col))
-        self.setPalette(pal)
-        self.setStyleSheet(STYLE)
+        self.apply_theme()
+        self.styleHints().colorSchemeChanged.connect(lambda *_: self.apply_theme())
         self.tray = None
         self.win = MixerWindow(self)
         self.tray = Tray(self)
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
+
+    def apply_theme(self):
+        """Follow the system's light/dark setting (Plasma's colour scheme)."""
+        dark = self.styleHints().colorScheme() != Qt.ColorScheme.Light
+        forced = os.environ.get("SLUICE_THEME")   # testing aid: "light" or "dark"
+        if forced in THEMES:
+            dark = forced == "dark"
+        T.clear()
+        T.update(THEMES["dark" if dark else "light"])
+        pal = QPalette()
+        for role, key in ((QPalette.Window, "window"), (QPalette.WindowText, "text"),
+                          (QPalette.Base, "base"), (QPalette.AlternateBase, "section"),
+                          (QPalette.Text, "text"), (QPalette.Button, "button"),
+                          (QPalette.ButtonText, "text"), (QPalette.Highlight, "highlight"),
+                          (QPalette.ToolTipBase, "tooltip"), (QPalette.ToolTipText, "text"),
+                          (QPalette.PlaceholderText, "faint")):
+            pal.setColor(role, QColor(T[key]))
+        pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+        self.setPalette(pal)
+        self.setStyleSheet(STYLE.format(**T))
+        for w in self.allWidgets():
+            w.update()
 
     def show_window(self):
         self.win.show()
@@ -1464,6 +1626,8 @@ def main():
     # window only starts listening once both exist (bus watch fires async).
     if "--tray" not in sys.argv:
         app.show_window()
+    if not os.environ.get("SLUICE_SCREENSHOT") and SETUP.needs_first_run():
+        QTimer.singleShot(300, lambda: SetupDialog(app.win if app.win.isVisible() else None).exec())
     shot = os.environ.get("SLUICE_SCREENSHOT")
     if shot:  # testing aid: save the window as PNG, then quit
         delay = int(float(os.environ.get("SLUICE_SCREENSHOT_DELAY", "3")) * 1000)

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Per-user setup for Sluice (virtual devices, routing engine, tray, default output).
+APPDIR="${SLUICE_APPDIR:-$(dirname "$(readlink -f "$0")")/..}"
+export PYTHONPATH="$APPDIR${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -m sluice.setup "$@"

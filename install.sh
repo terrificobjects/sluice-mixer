@@ -2,10 +2,18 @@
 # Install Sluice (KDE edition) for this user. No sudo needed.
 #   ./install.sh               install or update
 #   ./install.sh --no-restart  update files but leave a running engine alone
+#   ./install.sh --yes         don't ask during setup (accept every step)
 # Needs: python-gobject, pyside6, gcc, pipewire (all from pacman).
+# On Arch the package (packaging/arch/PKGBUILD) is the easier route.
 set -euo pipefail
 NO_RESTART=0
-[ "${1:-}" = "--no-restart" ] && NO_RESTART=1
+SETUP_ARGS=()
+for a in "$@"; do
+    case "$a" in
+        --no-restart) NO_RESTART=1 ;;
+        --yes) SETUP_ARGS+=(--yes) ;;
+    esac
+done
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
 APPDIR="$HOME/.local/share/sluice-mixer"
@@ -38,27 +46,26 @@ OLD_SUM="$(engine_sum)"
 mkdir -p "$APPDIR"/{sluice,bin,meter,data} "$BINDIR" "$UNITDIR" "$APPS" "$AUTOSTART" \
          "$ICONROOT/scalable/apps"
 cp "$SRC"/sluice/*.py "$APPDIR/sluice/"
-cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$APPDIR/bin/"
+cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup "$APPDIR/bin/"
 cp "$SRC/meter/sluice-meter" "$APPDIR/meter/"
 cp -r "$SRC/data/icons" "$APPDIR/data/"
+cp "$SRC/data/10-sluice-virtual-devices.conf" "$APPDIR/data/"
 cp "$SRC/README.md" "$APPDIR/" 2>/dev/null || true
 cp "$SRC/data/icons/hicolor/scalable/apps/io.sluice.Mixer.svg" "$ICONROOT/scalable/apps/"
 ln -sf "$APPDIR/bin/sluice" "$BINDIR/sluice"
 ln -sf "$APPDIR/bin/sluice-engine" "$BINDIR/sluice-engine"
+ln -sf "$APPDIR/bin/sluice-setup" "$BINDIR/sluice-setup"
 sed "s|@BINDIR@|$BINDIR|g; s|@APPDIR@|$APPDIR|g" "$SRC/data/sluice-engine.service.in" \
     > "$UNITDIR/sluice-engine.service"
 sed "s|@BINDIR@|$BINDIR|g" "$SRC/data/io.sluice.Mixer.desktop.in" > "$APPS/io.sluice.Mixer.desktop"
-sed "s|@BINDIR@|$BINDIR|g" "$SRC/data/io.sluice.Mixer-tray.desktop.in" \
-    > "$AUTOSTART/io.sluice.Mixer-tray.desktop"
 update-desktop-database -q "$APPS" 2>/dev/null || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 
-say "Enabling the routing engine"
 systemctl --user daemon-reload
-systemctl --user enable sluice-engine.service >/dev/null
-if ! systemctl --user is-active -q sluice-engine.service; then
-    systemctl --user start sluice-engine.service
-elif [ "$OLD_SUM" != "$(engine_sum)" ] && [ $NO_RESTART = 0 ]; then
+say "Setup for $USER (asks before each step)"
+"$APPDIR/bin/sluice-setup" "${SETUP_ARGS[@]}" || true
+if systemctl --user is-active -q sluice-engine.service \
+        && [ "$OLD_SUM" != "$(engine_sum)" ] && [ $NO_RESTART = 0 ]; then
     say "Engine code changed; restarting it (short audio drop)"
     systemctl --user restart sluice-engine.service
 fi

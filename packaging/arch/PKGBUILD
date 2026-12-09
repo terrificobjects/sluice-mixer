@@ -1,0 +1,26 @@
+# Maintainer: nissanalgaib
+pkgname=sluice-mixer
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="Voicemeeter-style strip-and-bus audio mixer for PipeWire and KDE Plasma"
+arch=('x86_64' 'aarch64')
+url="https://github.com/@GHUSER@/@REPO@"
+license=('@LICENSE@')
+depends=('python' 'pyside6' 'python-gobject' 'glib2' 'pipewire' 'pipewire-pulse'
+         'wireplumber' 'libpulse' 'systemd')
+makedepends=('gcc' 'make' 'pkgconf')
+optdepends=('qpwgraph: see the full audio graph'
+            'pavucontrol: classic volume control')
+install=sluice-mixer.install
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "@REPO@-$pkgver"
+    make
+}
+
+package() {
+    cd "@REPO@-$pkgver"
+    make DESTDIR="$pkgdir" PREFIX=/usr install
+}
