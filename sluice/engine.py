@@ -33,6 +33,7 @@ import time
 from gi.repository import Gio, GLib
 
 from . import __version__
+from . import apprules as AR
 from . import common as C
 from .graph import Graph
 
@@ -161,6 +162,14 @@ class Engine:
         self.node_status = {}
         self.apps = []
         self.app_info_cache = {}
+        self.enforced = {}        # stream node id -> device we moved it to
+        self.rules_checked = 0.0
+        self.app_status = {}
+        self.unlisted = []
+        self.guess_cache = {}
+        self.state.setdefault("app_rules", {})
+        self.state["app_rules"] = {rid: AR.normalise_rule(r)
+                                   for rid, r in self.state["app_rules"].items()}
         self.graph = Graph(self.queue_reconcile, self.on_pipewire_gone)
         GLib.timeout_add(1000, self.tick)
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -237,6 +246,7 @@ class Engine:
             inv.return_dbus_error("io.sluice.Engine.Error", str(e))
 
     def apply_patch(self, patch):
+        rules_changed = self.patch_app_rules(patch)
         moves = patch.get("move_apps")
         if isinstance(moves, dict):
             for key, sink in moves.items():
@@ -284,6 +294,9 @@ class Engine:
                 del st["strips"][sid]
                 forgot = True
         if not clean and not forgot:
+            if rules_changed:
+                self.schedule_save()
+                self.reconcile()
             return
         C.deep_merge(st, clean)
         C.normalise_state(st)
@@ -310,6 +323,8 @@ class Engine:
             "layout": self.layout,
             "nodes": self.node_status,
             "apps": self.apps,
+            "app_status": self.app_status,
+            "unlisted": self.unlisted,
             "engine": {"version": __version__, "pid": os.getpid()},
         }, sort_keys=True)
 
@@ -468,6 +483,142 @@ class Engine:
             out.append(a)
         out.sort(key=lambda a: (a["name"].lower(), a["key"]))
         return out
+
+    # ------------------------------------------------------- per-app rules
+
+    def patch_app_rules(self, patch):
+        """add_apps: [{desktop_id, stream?}], app_rules: {rid: {output, input} | None}"""
+        rules = self.state.setdefault("app_rules", {})
+        changed = False
+        for item in patch.get("add_apps") or []:
+            did = str((item or {}).get("desktop_id") or "")
+            rid = AR.rule_id(did)
+            if not did or rid in rules:
+                continue
+            r = AR.rule_for_desktop(did)
+            if r is None:
+                C.log(f"add app: {did!r} is not installed")
+                continue
+            nid = item.get("stream")
+            if isinstance(nid, int) and nid in self.graph.nodes():
+                p = self.graph.props(nid)
+                AR.learn(r, p)
+                cur = self._stream_devices().get(nid, set())
+                if len(cur) == 1:
+                    key = "output" if p.get("media.class") == "Stream/Output/Audio" else "input"
+                    r[key] = next(iter(cur))
+            rules[rid] = AR.normalise_rule(r)
+            C.log(f"app list: added {r['name']} ({did})")
+            changed = True
+        for rid, rp in (patch.get("app_rules") or {}).items():
+            if rid not in rules:
+                continue
+            if rp is None:
+                C.log(f"app list: removed {rules[rid]['name']}")
+                del rules[rid]
+                changed = True
+                continue
+            if not isinstance(rp, dict):
+                continue
+            for k in ("output", "input"):
+                if k in rp:
+                    rules[rid][k] = None if not rp[k] else str(rp[k])
+                    changed = True
+        if changed:
+            self.enforced.clear()   # apply the new choices to running streams too
+        return changed
+
+    def _stream_devices(self):
+        """{stream node id: set of device names it is linked to}"""
+        g = self.graph
+        devs = {}
+        for nid, n in g.nodes().items():
+            p = n["info"].get("props", {})
+            if p.get("media.class") in ("Audio/Sink", "Audio/Source", "Audio/Source/Virtual"):
+                devs[nid] = p.get("node.name")
+        out = {}
+        for link in g.links():
+            if link["in_node"] in devs and link["out_node"] not in devs:
+                out.setdefault(link["out_node"], set()).add(devs[link["in_node"]])
+            elif link["out_node"] in devs and link["in_node"] not in devs:
+                out.setdefault(link["in_node"], set()).add(devs[link["out_node"]])
+        return out
+
+    def _guess(self, p):
+        key = (p.get("pipewire.access.portal.app_id"), p.get("application.process.binary"),
+               p.get("application.name"))
+        if key not in self.guess_cache:
+            if len(self.guess_cache) > 300:
+                self.guess_cache.clear()
+            did = AR.guess_desktop_id(p)
+            info = AR.rule_for_desktop(did) if did else None
+            self.guess_cache[key] = (did, info)
+        return self.guess_cache[key]
+
+    def handle_app_rules(self, inv):
+        st = self.state
+        rules = st.setdefault("app_rules", {})
+        now = time.monotonic()
+        if now - self.rules_checked > 10:
+            self.rules_checked = now
+            gone = [rid for rid, r in rules.items() if not AR.is_installed(r["desktop_id"])]
+            for rid in gone:
+                C.log(f"app list: {rules[rid]['name']} is no longer installed; removed")
+                del rules[rid]
+            if gone:
+                self.schedule_save()
+        out_ok = {e["name"] for e in inv["hw_sinks"] + inv["virtual_sinks"]}
+        in_ok = {e["name"] for e in inv["hw_sources"] + inv["virtual_sources"]}
+        devices = self._stream_devices()
+        status = {rid: {"playing": False, "recording": False, "outputs": [], "inputs": []}
+                  for rid in rules}
+        listed = {r["desktop_id"] for r in rules.values()}
+        unlisted = {}
+        live = set()
+        for nid, n in self.graph.nodes().items():
+            p = n["info"].get("props", {})
+            mc = p.get("media.class")
+            if mc not in ("Stream/Output/Audio", "Stream/Input/Audio"):
+                continue
+            if p.get("node.name", "").startswith(C.NODE_PREFIX):
+                continue
+            if str(p.get("node.link-group") or p.get("node.group") or "").startswith("loopback"):
+                continue
+            live.add(nid)
+            out = mc == "Stream/Output/Audio"
+            cur = devices.get(nid, set())
+            rid = next((rid for rid, r in rules.items() if AR.matches(r, p)), None)
+            if rid is None:
+                did, info = self._guess(p)
+                if did and did not in listed and info:
+                    u = unlisted.setdefault(did, {"desktop_id": did, "name": info["name"],
+                                                  "icon": info["icon"], "stream": nid,
+                                                  "playing": False, "recording": False})
+                    u["playing" if out else "recording"] = True
+                continue
+            s = status[rid]
+            s["playing" if out else "recording"] = True
+            bucket = s["outputs" if out else "inputs"]
+            bucket.extend(d for d in cur if d not in bucket)
+            want = rules[rid]["output" if out else "input"]
+            if not want or want not in (out_ok if out else in_ok):
+                continue
+            if cur == {want}:
+                self.enforced[nid] = want
+                continue
+            if self.enforced.get(nid) == want:
+                continue   # moved once already; it is on its way (or the user moved it)
+            self.enforced[nid] = want
+            serial = p.get("object.serial")
+            C.log(f"app rule: {rules[rid]['name']} {'output' if out else 'input'} -> {want}")
+            if shutil.which("pactl") and serial is not None:
+                self.run(["pactl", "move-sink-input" if out else "move-source-output",
+                          str(serial), want])
+            else:
+                self.run(["pw-metadata", str(nid), "target.object", want, "Spa:String"])
+        self.enforced = {k: v for k, v in self.enforced.items() if k in live}
+        self.app_status = status
+        self.unlisted = sorted(unlisted.values(), key=lambda u: u["name"].lower())
 
     def move_app(self, key, sink):
         """Send every playback stream of one program to the sink `sink`."""
@@ -637,6 +788,7 @@ class Engine:
             self.need_import = False
         self.inventory = inv
         self.apps = self.scan_apps()
+        self.handle_app_rules(inv)
 
         present_sinks = {e["name"] for e in inv["virtual_sinks"]}
         present_vsrc = {e["name"] for e in inv["virtual_sources"]}

@@ -23,13 +23,15 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon,
                            QPainter, QPalette)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QMainWindow, QTabWidget,
                                QMenu, QMessageBox, QPushButton, QScrollArea,
                                QSizePolicy, QSlider, QSpinBox,
                                QSystemTrayIcon, QToolButton, QVBoxLayout,
                                QWidget)
 
 from . import __version__
+from . import apprules as AR
 from . import common as C
 from .meters import MeterHelper
 
@@ -96,20 +98,6 @@ def app_icon():
     if icon.isNull():
         icon = QIcon.fromTheme("audio-volume-high")
     return icon
-
-
-def output_targets(snap):
-    """(sink name, label) for every output an app can go to: the virtual
-    devices (Sluice strips) first, then hardware ("direct")."""
-    st, lay, inv = snap["state"], snap["layout"], snap["inventory"]
-    out = []
-    for sid in lay["virtual_strips"]:
-        s = st["strips"].get(sid, {})
-        if s.get("sink"):
-            out.append((s["sink"], s.get("label") or s["sink"]))
-    for d in inv["hw_sinks"]:
-        out.append((d["name"], f"{d['description']} (direct)"))
-    return out
 
 
 # ===================================================================== meter
@@ -508,89 +496,276 @@ class BusStrip(QFrame):
 
 # ================================================================ apps panel
 
-class AppsDialog(QDialog):
-    """Like Windows' 'App volume and device preferences': every program
-    playing sound, and where it plays."""
+def icon_from(name, fallback="application-x-executable"):
+    if name and os.path.isabs(name) and os.path.exists(name):
+        return QIcon(name)
+    icon = QIcon.fromTheme(name or "")
+    return icon if not icon.isNull() else QIcon.fromTheme(fallback)
 
-    def __init__(self, win):
+
+def device_choices(snap, kind):
+    """[(node name or None, label)] for an app's output ('out') or input ('in')."""
+    st, lay, inv = snap["state"], snap["layout"], snap["inventory"]
+    out = [(None, "System default")]
+    if kind == "out":
+        for sid in lay["virtual_strips"]:
+            s = st["strips"].get(sid, {})
+            if s.get("sink"):
+                out.append((s["sink"], s.get("label") or s["sink"]))
+        out += [(d["name"], f"{d['description']} (direct)") for d in inv["hw_sinks"]]
+    else:
+        out += [(d["name"], d["description"]) for d in inv["virtual_sources"]]
+        out += [(d["name"], d["description"]) for d in inv["hw_sources"]]
+    return out
+
+
+def device_label(snap, name):
+    inv = snap["inventory"]
+    for d in (inv["hw_sinks"] + inv["virtual_sinks"] + inv["hw_sources"]
+              + inv["virtual_sources"]):
+        if d["name"] == name:
+            return d["description"]
+    return name
+
+
+class DeviceCombo(QComboBox):
+    """Output or input picker for one app; sends the choice to the engine."""
+
+    def __init__(self, on_pick):
+        super().__init__()
+        self.on_pick = on_pick
+        self._sig = None
+        self.setMinimumWidth(230)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(22)
+        self.activated.connect(lambda i: self.on_pick(self.itemData(i)))
+
+    def update_choices(self, choices, current):
+        names = [n for n, _ in choices]
+        labels = [lab for _, lab in choices]
+        if current and current not in names:
+            names.append(current)
+            labels.append(f"{current} (unplugged)")
+        sig = (tuple(names), tuple(labels), current)
+        if sig == self._sig:
+            return
+        self._sig = sig
+        self.blockSignals(True)
+        self.clear()
+        for n, lab in zip(names, labels):
+            self.addItem(lab, n)
+        self.setCurrentIndex(names.index(current) if current in names else 0)
+        self.blockSignals(False)
+
+
+class AppRow(QFrame):
+    def __init__(self, panel, rid, rule):
+        super().__init__()
+        self.setObjectName("strip")
+        self.rid = rid
+        h = QHBoxLayout(self)
+        h.setContentsMargins(12, 8, 12, 8)
+        h.setSpacing(12)
+        ic = QLabel()
+        ic.setPixmap(icon_from(rule.get("icon")).pixmap(32, 32))
+        ic.setFixedSize(34, 34)
+        h.addWidget(ic)
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        self.name = QLabel(rule["name"])
+        self.name.setStyleSheet("font-weight: 600;")
+        names.addWidget(self.name)
+        self.status = QLabel()
+        self.status.setStyleSheet("color: #8a93a6; font-size: 8.5pt;")
+        names.addWidget(self.status)
+        h.addLayout(names, 1)
+        for label, kind in (("Output", "out"), ("Input", "in")):
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            t = QLabel(label.upper())
+            t.setObjectName("sectionTitle")
+            col.addWidget(t)
+            combo = DeviceCombo(lambda dev, k=kind: panel.win.send(
+                {"app_rules": {rid: {"output" if k == "out" else "input": dev}}}))
+            col.addWidget(combo)
+            h.addLayout(col)
+            setattr(self, "out_combo" if kind == "out" else "in_combo", combo)
+        rm = QToolButton()
+        rm.setIcon(QIcon.fromTheme("list-remove"))
+        rm.setText("✕")
+        rm.setFixedSize(BTN_H + 4, BTN_H + 4)
+        rm.setToolTip("Remove from the list (the app itself stays installed)")
+        rm.clicked.connect(lambda: panel.win.send({"app_rules": {rid: None}}))
+        h.addWidget(rm, 0, Qt.AlignBottom)
+
+    def update_from(self, rule, st, snap):
+        bits = []
+        if st.get("playing"):
+            outs = ", ".join(device_label(snap, d) for d in st.get("outputs", [])) or "…"
+            bits.append(f"▶ playing on {outs}")
+        if st.get("recording"):
+            ins = ", ".join(device_label(snap, d) for d in st.get("inputs", [])) or "…"
+            bits.append(f"● recording from {ins}")
+        self.status.setText("   ".join(bits) if bits else "not playing right now – settings apply when it does")
+        self.status.setStyleSheet("color: #7fd69a; font-size: 8.5pt;" if bits
+                                  else "color: #8a93a6; font-size: 8.5pt;")
+        self.out_combo.update_choices(device_choices(snap, "out"), rule.get("output"))
+        self.in_combo.update_choices(device_choices(snap, "in"), rule.get("input"))
+
+
+class AddAppDialog(QDialog):
+    """Pick installed apps to add to Sluice's app list."""
+
+    def __init__(self, win, exclude):
         super().__init__(win)
         self.win = win
-        self.setWindowTitle("Sluice – Apps")
-        self.resize(560, 320)
-        self.lay = QVBoxLayout(self)
-        hint = QLabel("Choose where each program plays. Virtual A1–A3 go through "
-                      "their Sluice strip; “direct” skips Sluice. WirePlumber "
-                      "remembers the choice per program.")
+        self.setWindowTitle("Add apps to Sluice")
+        self.resize(520, 600)
+        lay = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search installed apps…")
+        self.search.setClearButtonEnabled(True)
+        lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.list.setIconSize(QSize(28, 28))
+        self.list.setStyleSheet("QListWidget { background: #11131a; border: 1px solid #2a2f3a; }"
+                                "QListWidget::item { padding: 5px; }")
+        lay.addWidget(self.list, 1)
+        for a in AR.installed_apps():
+            if a["desktop_id"] in exclude:
+                continue
+            it = QListWidgetItem(icon_from(a["icon"]), a["name"])
+            it.setData(Qt.UserRole, a["desktop_id"])
+            it.setToolTip(f"{a['comment']}\n{a['desktop_id']}".strip())
+            self.list.addItem(it)
+        self.search.textChanged.connect(self._filter)
+        self.list.itemDoubleClicked.connect(lambda *_: self._add())
+        bb = QDialogButtonBox()
+        self.add_btn = bb.addButton("Add selected", QDialogButtonBox.AcceptRole)
+        bb.addButton(QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._add)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.search.setFocus()
+
+    def _filter(self, text):
+        t = text.lower().strip()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            it.setHidden(bool(t) and t not in it.text().lower()
+                         and t not in it.data(Qt.UserRole).lower())
+
+    def _add(self):
+        ids = [it.data(Qt.UserRole) for it in self.list.selectedItems() if not it.isHidden()]
+        if ids:
+            self.win.send({"add_apps": [{"desktop_id": d} for d in ids]})
+            self.win.tabs.setCurrentWidget(self.win.apps_panel)
+        self.accept()
+
+
+class AppsPanel(QWidget):
+    """Your app list: installed apps with a chosen output and input each.
+    The routing engine applies them whenever the app plays or records, also
+    after a restart. Uninstalled apps drop off the list by themselves."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 4, 0, 0)
+        outer.setSpacing(10)
+
+        top = QHBoxLayout()
+        hint = QLabel("Choose an output and an input for each app. Sluice applies them every "
+                      "time the app plays or records, and keeps them after restarts. "
+                      "“System default” leaves that side alone.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #8a93a6;")
-        self.lay.addWidget(hint)
-        self.rows_box = QVBoxLayout()
-        self.lay.addLayout(self.rows_box)
-        self.lay.addStretch(1)
-        self.keys = None
-        self.pickers = {}
+        top.addWidget(hint, 1)
+        add = QPushButton("Add app…")
+        add.setIcon(QIcon.fromTheme("list-add"))
+        add.clicked.connect(self.open_picker)
+        top.addWidget(add, 0, Qt.AlignTop)
+        outer.addLayout(top)
+
+        self.unlisted_box = QFrame()
+        self.unlisted_box.setObjectName("section")
+        ul = QVBoxLayout(self.unlisted_box)
+        ul.setContentsMargins(10, 8, 10, 10)
+        t = QLabel("PLAYING NOW, NOT IN YOUR LIST")
+        t.setObjectName("sectionTitle")
+        ul.addWidget(t)
+        self.unlisted_rows = QHBoxLayout()
+        self.unlisted_rows.setSpacing(8)
+        ul.addLayout(self.unlisted_rows)
+        outer.addWidget(self.unlisted_box)
+
+        sec = QFrame()
+        sec.setObjectName("section")
+        sl = QVBoxLayout(sec)
+        sl.setContentsMargins(10, 8, 10, 10)
+        t = QLabel("YOUR APPS")
+        t.setObjectName("sectionTitle")
+        sl.addWidget(t)
+        self.rows_widget = QWidget()
+        self.rows = QVBoxLayout(self.rows_widget)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(6)
+        self.rows.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.rows_widget)
+        sl.addWidget(scroll, 1)
+        self.empty = QLabel("No apps yet. Click “Add app…” to pick from your installed apps.")
+        self.empty.setStyleSheet("color: #8a93a6; padding: 16px;")
+        sl.addWidget(self.empty)
+        outer.addWidget(sec, 1)
+
+        self.row_widgets = {}
+        self.rule_ids = None
+        self.unlisted_sig = None
+
+    def open_picker(self):
+        listed = set()
+        if self.win.snap:
+            listed = {r["desktop_id"] for r in self.win.snap["state"].get("app_rules", {}).values()}
+        AddAppDialog(self.win, listed).exec()
 
     def update_from(self, snap):
-        apps = snap.get("apps", [])
-        keys = tuple(a["key"] for a in apps)
-        targets = output_targets(snap)
-        if keys != self.keys:
-            self.keys = keys
-            while self.rows_box.count():
-                w = self.rows_box.takeAt(0).widget()
-                if w:
-                    w.deleteLater()
-            self.pickers = {}
-            if not apps:
-                lab = QLabel("Nothing is playing sound right now.")
-                lab.setStyleSheet("color: #8a93a6; padding: 12px;")
-                self.rows_box.addWidget(lab)
-            for a in apps:
-                row = QFrame()
-                row.setObjectName("strip")
-                h = QHBoxLayout(row)
-                ic = QLabel()
-                icon = QIcon.fromTheme(a.get("icon") or "", QIcon.fromTheme("audio-x-generic"))
-                ic.setPixmap(icon.pixmap(24, 24))
-                h.addWidget(ic)
-                names = QVBoxLayout()
-                names.addWidget(QLabel(a["name"]))
-                if a.get("app_name") and a["app_name"] != a["name"]:
-                    sub = QLabel(f"plays as “{a['app_name']}”")
-                    sub.setStyleSheet("color: #8a93a6; font-size: 8.5pt;")
-                    names.addWidget(sub)
-                h.addLayout(names, 1)
-                combo = QComboBox()
-                combo.setMinimumWidth(240)
-                combo.activated.connect(
-                    lambda i, k=a["key"], c=combo: self._pick(k, c, i))
-                h.addWidget(combo)
-                self.pickers[a["key"]] = combo
-                self.rows_box.addWidget(row)
-        for a in apps:
-            combo = self.pickers[a["key"]]
-            names = [n for n, _ in targets]
-            labels = [lab for _, lab in targets]
-            if len(a["sinks"]) == 1 and a["sinks"][0] in names:
-                sel = names.index(a["sinks"][0])
-            else:
-                names.insert(0, None)
-                labels.insert(0, "(several)" if a["sinks"] else "— not playing —")
-                sel = 0
-            sig = (tuple(names), tuple(labels), sel)
-            if combo.property("sig") != repr(sig):
-                combo.setProperty("sig", repr(sig))
-                combo.blockSignals(True)
-                combo.clear()
-                for n, lab in zip(names, labels):
-                    combo.addItem(lab, n)
-                combo.setCurrentIndex(sel)
-                combo.blockSignals(False)
+        rules = snap["state"].get("app_rules", {})
+        order = sorted(rules, key=lambda r: rules[r]["name"].lower())
+        if tuple(order) != self.rule_ids:
+            self.rule_ids = tuple(order)
+            for w in self.row_widgets.values():
+                w.deleteLater()
+            self.row_widgets = {}
+            for i, rid in enumerate(order):
+                w = self.row_widgets[rid] = AppRow(self, rid, rules[rid])
+                self.rows.insertWidget(i, w)
+        self.empty.setVisible(not rules)
+        status = snap.get("app_status", {})
+        for rid, w in self.row_widgets.items():
+            w.update_from(rules[rid], status.get(rid, {}), snap)
 
-    def _pick(self, key, combo, i):
-        sink = combo.itemData(i)
-        if sink:
-            self.win.send({"move_apps": {key: sink}})
+        unlisted = snap.get("unlisted", [])
+        sig = tuple((u["desktop_id"], u["stream"]) for u in unlisted)
+        if sig != self.unlisted_sig:
+            self.unlisted_sig = sig
+            while self.unlisted_rows.count():
+                item = self.unlisted_rows.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            for u in unlisted:
+                b = QPushButton(f"  {u['name']}   + Add")
+                b.setIcon(icon_from(u.get("icon")))
+                b.setToolTip("Add to your app list, keeping where it plays now")
+                b.clicked.connect(lambda _=False, x=u: self.win.send(
+                    {"add_apps": [{"desktop_id": x["desktop_id"], "stream": x["stream"]}]}))
+                self.unlisted_rows.addWidget(b)
+            self.unlisted_rows.addStretch(1)
+        self.unlisted_box.setVisible(bool(unlisted))
 
 
 class LayoutDialog(QDialog):
@@ -670,11 +845,11 @@ class MixerWindow(QMainWindow):
         root.setSpacing(8)
 
         bar = QHBoxLayout()
-        self.apps_btn = QPushButton("Apps")
-        self.apps_btn.setIcon(QIcon.fromTheme("applications-multimedia"))
-        self.apps_btn.setToolTip("Choose where each program plays")
-        self.apps_btn.clicked.connect(self.show_apps)
-        bar.addWidget(self.apps_btn)
+        self.add_btn = QPushButton("Add app…")
+        self.add_btn.setIcon(QIcon.fromTheme("list-add"))
+        self.add_btn.setToolTip("Add an installed app and choose its output and input")
+        self.add_btn.clicked.connect(lambda: self.apps_panel.open_picker())
+        bar.addWidget(self.add_btn)
         bar.addStretch(1)
         title = QLabel("SLUICE")
         f = QFont()
@@ -733,10 +908,16 @@ class MixerWindow(QMainWindow):
         scroller.setFrameShape(QFrame.NoFrame)
         scroller.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroller.setWidget(body)
-        root.addWidget(scroller, 1)
+        self.apps_panel = AppsPanel(self)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(scroller, QIcon.fromTheme("audio-volume-high"), "Mixer")
+        self.tabs.addTab(self.apps_panel, QIcon.fromTheme("applications-multimedia"), "Apps")
+        self.tabs.currentChanged.connect(
+            lambda i: self.add_btn.setVisible(self.tabs.widget(i) is not self.apps_panel))
+        root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
 
-        self.apps_dialog = AppsDialog(self)
         self.meters = MeterHelper(self.on_levels)
         self.meter_last = time.monotonic()
         self.meter_timer = QTimer(self, interval=33)
@@ -795,9 +976,9 @@ class MixerWindow(QMainWindow):
             w.update_from(st["strips"][sid], snap, bus_ids, eff.get(sid, False))
         for bid, w in self.buses.items():
             w.update_from(st["buses"][bid], snap)
-        n = len(snap.get("apps", []))
-        self.apps_btn.setText(f"Apps ({n})" if n else "Apps")
-        self.apps_dialog.update_from(snap)
+        n_rules = len(st.get("app_rules", {}))
+        self.tabs.setTabText(1, f"Apps ({n_rules})" if n_rules else "Apps")
+        self.apps_panel.update_from(snap)
         inv = snap["inventory"]
         for bid, p in self.hw_out_pickers.items():
             p.update_devices(inv["hw_sinks"], st["buses"][bid].get("device"))
@@ -909,11 +1090,8 @@ class MixerWindow(QMainWindow):
     # ------------------------------------------------------------- menus
 
     def show_apps(self):
-        if self.snap:
-            self.apps_dialog.update_from(self.snap)
-        self.apps_dialog.show()
-        self.apps_dialog.raise_()
-        self.apps_dialog.activateWindow()
+        self.tabs.setCurrentWidget(self.apps_panel)
+        self.app.show_window()
 
     @staticmethod
     def _spawn(*candidates):
@@ -993,7 +1171,7 @@ class Tray(QSystemTrayIcon):
         self.snap = snap
         self.engine_up = True
         st, lay = snap["state"], snap["layout"]
-        sig = json.dumps([lay, snap.get("apps"),
+        sig = json.dumps([lay, st.get("app_rules"), snap.get("app_status"),
                           {k: (v["label"], v["routes"], v["mute"]) for k, v in st["strips"].items()},
                           {k: v["mute"] for k, v in st["buses"].items()}], sort_keys=True)
         if sig != self._sig and not self.menu.isVisible():
@@ -1015,24 +1193,28 @@ class Tray(QSystemTrayIcon):
         if snap and self.engine_up:
             st, lay = snap["state"], snap["layout"]
             m.addSection("Apps")
-            targets = output_targets(snap)
-            apps = snap.get("apps", [])
-            if not apps:
-                a = m.addAction("Nothing is playing")
+            rules = st.get("app_rules", {})
+            status = snap.get("app_status", {})
+            if not rules:
+                a = m.addAction("No apps in your list yet")
                 a.setEnabled(False)
-            for app in apps:
-                sub = m.addMenu(QIcon.fromTheme(app.get("icon") or "",
-                                                QIcon.fromTheme("audio-x-generic")),
-                                app["name"])
-                grp = QActionGroup(sub)
-                for name, label in targets:
-                    act = sub.addAction(label)
-                    act.setCheckable(True)
-                    act.setChecked(app["sinks"] == [name])
-                    grp.addAction(act)
-                    act.triggered.connect(
-                        lambda _=False, k=app["key"], n=name:
-                        self._send({"move_apps": {k: n}}))
+            for rid in sorted(rules, key=lambda r: rules[r]["name"].lower()):
+                r = rules[rid]
+                s_ = status.get(rid, {})
+                mark = " ▶" if s_.get("playing") else (" ●" if s_.get("recording") else "")
+                sub = m.addMenu(icon_from(r.get("icon")), r["name"] + mark)
+                for title, kind, field in (("Output", "out", "output"), ("Input", "in", "input")):
+                    sub.addSection(title)
+                    grp = QActionGroup(sub)
+                    for name, label in device_choices(snap, kind):
+                        act = sub.addAction(label)
+                        act.setCheckable(True)
+                        act.setChecked(r.get(field) == name)
+                        grp.addAction(act)
+                        act.triggered.connect(
+                            lambda _=False, x=rid, f=field, n=name:
+                            self._send({"app_rules": {x: {f: n}}}))
+            m.addAction(QIcon.fromTheme("list-add"), "Add app…", self.app.add_app)
             m.addSection("Strips")
             bus_ids = lay["hw_buses"] + lay["virtual_buses"]
             for sid in lay["hw_strips"] + lay["virtual_strips"]:
@@ -1098,6 +1280,11 @@ class SluiceApp(QApplication):
         self.win.raise_()
         self.win.activateWindow()
 
+    def add_app(self):
+        self.win.tabs.setCurrentWidget(self.win.apps_panel)
+        self.show_window()
+        self.win.apps_panel.open_picker()
+
     def toggle_window(self):
         if self.win.isVisible():
             self.win.close()
@@ -1126,8 +1313,19 @@ def main():
             app.win.grab().save(shot)
             if os.environ.get("SLUICE_SCREENSHOT_APPS"):
                 app.win.show_apps()
-                QTimer.singleShot(500, lambda: (app.win.apps_dialog.grab().save(
-                    shot.replace(".png", "-apps.png")), app.quit_app()))
+
+                def grab_apps():
+                    app.win.grab().save(shot.replace(".png", "-apps.png"))
+                    if os.environ.get("SLUICE_SCREENSHOT_PICKER"):
+                        listed = {r["desktop_id"] for r in
+                                  app.win.snap["state"].get("app_rules", {}).values()}
+                        dlg = AddAppDialog(app.win, listed)
+                        dlg.show()
+                        QTimer.singleShot(600, lambda: (dlg.grab().save(
+                            shot.replace(".png", "-picker.png")), app.quit_app()))
+                    else:
+                        app.quit_app()
+                QTimer.singleShot(700, grab_apps)
             else:
                 app.quit_app()
         QTimer.singleShot(delay, grab)
