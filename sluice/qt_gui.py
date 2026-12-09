@@ -253,7 +253,22 @@ class Fader(QWidget):
 
 # ============================================================ device picker
 
-class DevicePicker(QComboBox):
+class NoWheelCombo(QComboBox):
+    """Scrolling the window over a dropdown must not change audio routing:
+    the wheel only works on a dropdown that has keyboard focus."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, ev):
+        if self.hasFocus() and self.view().isVisible():
+            super().wheelEvent(ev)
+        else:
+            ev.ignore()
+
+
+class DevicePicker(NoWheelCombo):
     """Combo of PipeWire devices; a saved device that is missing stays
     visible as '(unplugged)' so the choice is never lost silently."""
 
@@ -530,7 +545,7 @@ def device_label(snap, name):
     return name
 
 
-class DeviceCombo(QComboBox):
+class DeviceCombo(NoWheelCombo):
     """Output or input picker for one app; sends the choice to the engine."""
 
     def __init__(self, on_pick):
