@@ -1107,7 +1107,10 @@ class MixerWindow(QMainWindow):
         self.app.tray.update_from(snap)
 
     def update_meter_ports(self):
-        if not self.snap or not self.isVisible():
+        # The meters stay connected while Sluice runs, also when the window is
+        # hidden: connecting/disconnecting them regroups PipeWire's clocks,
+        # which made the devices blip each time the window opened or closed.
+        if not self.snap:
             self.meters.stop()
             return
         nodes = self.snap["nodes"]
@@ -1270,9 +1273,8 @@ class MixerWindow(QMainWindow):
             self.meters.stop()
             ev.accept()
             return
-        # keep running in the tray; stop the meters (they open the mics)
+        # keep running in the tray; the meters stay connected (see update_meter_ports)
         self.hide()
-        self.meters.stop()
         ev.ignore()
 
 
