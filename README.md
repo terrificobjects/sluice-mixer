@@ -15,7 +15,7 @@ by nissanalgaib
 ## Install (Arch Linux)
 
 ```bash
-git clone https://github.com/@GHUSER@/sluice-mixer.git
+git clone https://github.com/terrificobjects/sluice-mixer.git
 cd sluice-mixer/packaging/arch
 makepkg -si
 ```
