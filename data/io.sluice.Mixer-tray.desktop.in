@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Sluice (tray)
+Comment=Sluice mixer quick access in the system tray
+Exec=@BINDIR@/sluice --tray
+Icon=io.sluice.Mixer
+Terminal=false
+X-KDE-autostart-phase=2

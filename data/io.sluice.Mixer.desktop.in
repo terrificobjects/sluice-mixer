@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Sluice
+GenericName=Audio Mixer
+Comment=Voicemeeter-style mixer: route apps, mics and virtual devices (PipeWire)
+Exec=@BINDIR@/sluice
+Icon=io.sluice.Mixer
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Qt;
+Keywords=mixer;audio;routing;pipewire;bus;virtual;strip;voicemeeter;
+StartupNotify=true
+StartupWMClass=io.sluice.Mixer
+SingleMainWindow=true

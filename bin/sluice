@@ -1,0 +1,7 @@
+#!/bin/sh
+# Sluice mixer window + tray (KDE / Qt). Routing keeps running in sluice-engine.
+#   sluice          open the mixer
+#   sluice --tray   start in the system tray only (used at login)
+APPDIR="${SLUICE_APPDIR:-$(dirname "$(readlink -f "$0")")/..}"
+export PYTHONPATH="$APPDIR${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -m sluice.qt_gui "$@"

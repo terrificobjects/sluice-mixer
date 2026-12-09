@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#25303d"/>
+      <stop offset="1" stop-color="#121820"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3fd3c2"/>
+      <stop offset="1" stop-color="#16857a"/>
+    </linearGradient>
+    <linearGradient id="knob" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f7fa"/>
+      <stop offset="1" stop-color="#a9b3be"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="25.5" fill="none" stroke="#3a4757" stroke-width="1"/>
+  <!-- three gate channels -->
+  <rect x="29" y="24" width="8" height="66" rx="4" fill="#0b0f14"/>
+  <rect x="60" y="24" width="8" height="66" rx="4" fill="#0b0f14"/>
+  <rect x="91" y="24" width="8" height="66" rx="4" fill="#0b0f14"/>
+  <!-- gate knobs (fader caps) at different heights -->
+  <rect x="21" y="40" width="24" height="12" rx="3" fill="url(#knob)"/>
+  <rect x="52" y="60" width="24" height="12" rx="3" fill="#e8ae45"/>
+  <rect x="83" y="32" width="24" height="12" rx="3" fill="url(#knob)"/>
+  <!-- water flowing out under the gates -->
+  <path d="M8 92 C 26 84, 40 100, 58 92 S 90 84, 120 92 L 120 94 L 120 94 A 26 26 0 0 1 94 120 L 34 120 A 26 26 0 0 1 8 94 Z" fill="url(#water)"/>
+  <path d="M18 104 C 32 99, 44 109, 60 104 S 92 99, 110 104" fill="none" stroke="#bff3ec" stroke-width="2.5" stroke-linecap="round" opacity="0.6"/>
+</svg>

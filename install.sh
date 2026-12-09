@@ -1,0 +1,65 @@
+#!/bin/bash
+# Install Sluice (KDE edition) for this user. No sudo needed.
+#   ./install.sh               install or update
+#   ./install.sh --no-restart  update files but leave a running engine alone
+# Needs: python-gobject, pyside6, gcc, pipewire (all from pacman).
+set -euo pipefail
+NO_RESTART=0
+[ "${1:-}" = "--no-restart" ] && NO_RESTART=1
+
+SRC="$(cd "$(dirname "$0")" && pwd)"
+APPDIR="$HOME/.local/share/sluice-mixer"
+BINDIR="$HOME/.local/bin"
+UNITDIR="$HOME/.config/systemd/user"
+APPS="$HOME/.local/share/applications"
+AUTOSTART="$HOME/.config/autostart"
+ICONROOT="$HOME/.local/share/icons/hicolor"
+say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+
+python3 -c 'import gi; from gi.repository import Gio, GLib' 2>/dev/null \
+    || die "python-gobject missing: sudo pacman -S python-gobject"
+python3 -c 'import PySide6.QtWidgets' 2>/dev/null \
+    || die "PySide6 missing: sudo pacman -S pyside6"
+for c in pw-dump pw-link pw-cli pw-loopback cc pkg-config systemctl; do
+    command -v "$c" >/dev/null || die "'$c' not found"
+done
+
+engine_sum() {
+    cat "$APPDIR"/sluice/{__init__,common,graph,engine}.py "$APPDIR/bin/sluice-engine" \
+        "$UNITDIR/sluice-engine.service" 2>/dev/null | sha256sum || true
+}
+
+say "Building the level-meter helper"
+make -s -C "$SRC/meter"
+
+say "Installing to $APPDIR"
+OLD_SUM="$(engine_sum)"
+mkdir -p "$APPDIR"/{sluice,bin,meter,data} "$BINDIR" "$UNITDIR" "$APPS" "$AUTOSTART" \
+         "$ICONROOT/scalable/apps"
+cp "$SRC"/sluice/*.py "$APPDIR/sluice/"
+cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$APPDIR/bin/"
+cp "$SRC/meter/sluice-meter" "$APPDIR/meter/"
+cp -r "$SRC/data/icons" "$APPDIR/data/"
+cp "$SRC/README.md" "$APPDIR/" 2>/dev/null || true
+cp "$SRC/data/icons/hicolor/scalable/apps/io.sluice.Mixer.svg" "$ICONROOT/scalable/apps/"
+ln -sf "$APPDIR/bin/sluice" "$BINDIR/sluice"
+ln -sf "$APPDIR/bin/sluice-engine" "$BINDIR/sluice-engine"
+sed "s|@BINDIR@|$BINDIR|g; s|@APPDIR@|$APPDIR|g" "$SRC/data/sluice-engine.service.in" \
+    > "$UNITDIR/sluice-engine.service"
+sed "s|@BINDIR@|$BINDIR|g" "$SRC/data/io.sluice.Mixer.desktop.in" > "$APPS/io.sluice.Mixer.desktop"
+sed "s|@BINDIR@|$BINDIR|g" "$SRC/data/io.sluice.Mixer-tray.desktop.in" \
+    > "$AUTOSTART/io.sluice.Mixer-tray.desktop"
+update-desktop-database -q "$APPS" 2>/dev/null || true
+command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+
+say "Enabling the routing engine"
+systemctl --user daemon-reload
+systemctl --user enable sluice-engine.service >/dev/null
+if ! systemctl --user is-active -q sluice-engine.service; then
+    systemctl --user start sluice-engine.service
+elif [ "$OLD_SUM" != "$(engine_sum)" ] && [ $NO_RESTART = 0 ]; then
+    say "Engine code changed; restarting it (short audio drop)"
+    systemctl --user restart sluice-engine.service
+fi
+say "Done. Open 'Sluice' from the app menu; the tray icon starts at every login."

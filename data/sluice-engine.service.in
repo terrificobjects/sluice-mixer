@@ -1,0 +1,13 @@
+[Unit]
+Description=Sluice audio mixer routing engine
+Documentation=file://@APPDIR@/README.md
+After=pipewire.service wireplumber.service
+PartOf=pipewire.service
+
+[Service]
+ExecStart=@BINDIR@/sluice-engine
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=pipewire.service default.target

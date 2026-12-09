@@ -1,0 +1,899 @@
+"""Sluice routing engine.
+
+Runs in the background (systemd user service) and is the only part of Sluice
+that changes PipeWire. It:
+
+* starts one small `pw-loopback` per strip and per bus. A strip's loopback is
+  its gain stage (fader + mute); a bus's loopback is where the strips routed
+  to it are mixed, with the bus fader and mute on its output;
+* links sources -> strips -> buses -> output devices to match the saved state,
+  and keeps them that way when devices come and go;
+* links the window's level-meter node, when the window is open;
+* lists the programs playing sound and moves them to another output on
+  request (the same way Volume Control / `pactl move-sink-input` does, so
+  WirePlumber remembers the choice per program);
+* saves the state to ~/.config/sluice/state.json;
+* offers a small D-Bus API (io.sluice.Engine) that the window uses.
+
+Links it owns: anything into a Sluice node's input, anything out of a Sluice
+node's output, anything out of a virtual input strip's loopback output (e.g.
+"Virtual A1"), and anything out of the old loopbacks listed in
+state["legacy_unlink"]. Everything else in the graph is left alone.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+from . import __version__
+from . import common as C
+from .graph import Graph
+
+DBUS_XML = f"""
+<node>
+  <interface name="{C.ENGINE_INTERFACE}">
+    <method name="GetSnapshot">
+      <arg type="s" name="snapshot" direction="out"/>
+    </method>
+    <method name="Update">
+      <arg type="s" name="patch" direction="in"/>
+    </method>
+    <signal name="Changed">
+      <arg type="s" name="snapshot"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+PENDING_SECONDS = 2.0
+STRIP_LABEL_MAX = 40
+
+
+def spa_props(d):
+    """Format a dict as SPA-JSON for pw-loopback --*-props."""
+    parts = []
+    for k, v in d.items():
+        if isinstance(v, bool):
+            parts.append(f"{k} = {'true' if v else 'false'}")
+        elif isinstance(v, (list, tuple)):
+            parts.append(f"{k} = [ {' '.join(v)} ]")
+        else:
+            parts.append(f"{k} = {json.dumps(str(v))}")
+    return "{ " + " ".join(parts) + " }"
+
+
+def map_ports(src, dst):
+    """Pair output ports with input ports, stereo-first.
+    Mono sources feed both sides; extra channels are ignored."""
+    if not src or not dst:
+        return set()
+    if len(dst) == 1:
+        return {(s.id, dst[0].id) for s in src[:2]}
+    stereo = [p for p in dst if p.channel in ("FL", "FR")] or dst[:2]
+    if len(src) == 1:
+        return {(src[0].id, d.id) for d in stereo}
+    by_ch = {p.channel: p for p in src}
+    pairs = set()
+    for i, d in enumerate(stereo):
+        s = by_ch.get(d.channel) or src[min(i, len(src) - 1)]
+        pairs.add((s.id, d.id))
+    return pairs
+
+
+class Child:
+    """One pw-loopback process: the gain stage of one strip or bus."""
+
+    def __init__(self, key, description):
+        self.key = key                      # "strip.hw1" or "bus.A1"
+        self.out_name = C.NODE_PREFIX + key
+        self.in_name = self.out_name + ".in"
+        self.description = description
+        self.proc = None
+        self.next_start = 0.0
+        self.failures = 0
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self):
+        common = {
+            "node.autoconnect": False,
+            "node.dont-reconnect": True,
+            "stream.dont-remix": True,
+            "state.restore-props": False,
+            "state.restore-target": False,
+            "audio.position": ["FL", "FR"],
+        }
+        cap = dict(common, **{
+            "node.name": self.in_name,
+            "node.description": f"{self.description} (in)",
+            "media.name": f"{self.description} (in)",
+        })
+        play = dict(common, **{
+            "node.name": self.out_name,
+            "node.description": self.description,
+            "media.name": self.description,
+        })
+        argv = ["pw-loopback", "-n", self.out_name, "-c", "2", "-m", "[ FL FR ]",
+                "--capture-props", spa_props(cap),
+                "--playback-props", spa_props(play)]
+        self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL,
+                                     preexec_fn=C.die_with_parent)
+        self.started = time.monotonic()
+
+    def stop(self):
+        if self.alive():
+            self.proc.terminate()
+            try:
+                self.proc.wait(2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+
+class Engine:
+    def __init__(self, loop):
+        self.loop = loop
+        self.state, existed = C.load_state()
+        self.need_import = not self.state.get("imported")
+        self.children = {}
+        self.pending = {}
+        # node ids of gain stages that have shown the wanted gain at least once;
+        # only those get linked, so a new stage never blips at full volume
+        self.armed = set()
+        self.vol_sent = {}
+        self.vol_inflight = set()
+        self.conn = None
+        self.last_snapshot = ""
+        self.save_timer = 0
+        self.reconcile_queued = False
+        self.layout = {"hw_strips": [], "virtual_strips": [], "hw_buses": [],
+                       "virtual_buses": []}
+        self.inventory = {}
+        self.node_status = {}
+        self.apps = []
+        self.app_info_cache = {}
+        self.graph = Graph(self.queue_reconcile, self.on_pipewire_gone)
+        GLib.timeout_add(1000, self.tick)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, self.shutdown)
+        self.node_info = Gio.DBusNodeInfo.new_for_xml(DBUS_XML)
+        Gio.bus_own_name(Gio.BusType.SESSION, C.ENGINE_BUS_NAME,
+                         Gio.BusNameOwnerFlags.NONE, self.on_bus_acquired,
+                         None, self.on_name_lost)
+        if existed:
+            C.log(f"loaded state from {C.STATE_FILE}")
+
+    # ------------------------------------------------------------ lifecycle
+
+    def on_bus_acquired(self, conn, name):
+        self.conn = conn
+        conn.register_object(C.ENGINE_OBJECT_PATH, self.node_info.interfaces[0],
+                             self.on_method_call, None, None)
+
+    def on_name_lost(self, conn, name):
+        C.log("another Sluice engine already runs; exiting")
+        self.loop.quit()
+
+    def on_pipewire_gone(self):
+        self.shutdown(exit_code=1)
+
+    def shutdown(self, exit_code=0):
+        self.exit_code = exit_code
+        self.loop.quit()
+        C.log("stopping")
+        if self.save_timer:
+            GLib.source_remove(self.save_timer)
+            self.save_timer = 0
+        if self.state.get("imported"):
+            C.save_state(self.state)
+        for ch in self.children.values():
+            ch.stop()
+        self.graph.close()
+        return False
+
+    def tick(self):
+        now = time.monotonic()
+        before = len(self.pending)
+        self.pending = {k: t for k, t in self.pending.items() if t > now}
+        died = len(self.pending) != before   # something expired: check again
+        for ch in self.children.values():
+            if ch.proc is not None and ch.proc.poll() is not None:
+                C.log(f"{ch.key}: pw-loopback exited ({ch.proc.returncode}); restarting")
+                ch.proc = None
+                ch.failures += 1
+                ch.next_start = now + min(30, 2 ** ch.failures)
+                died = True
+            elif ch.alive() and now - getattr(ch, "started", now) > 10:
+                ch.failures = 0
+        if died or any(ch.proc is None and ch.next_start <= now
+                       for ch in self.children.values()):
+            self.queue_reconcile()
+        return True
+
+    # -------------------------------------------------------------- D-Bus
+
+    def on_method_call(self, conn, sender, path, iface, method, params, inv):
+        try:
+            if method == "GetSnapshot":
+                inv.return_value(GLib.Variant("(s)", (self.snapshot_json(),)))
+            elif method == "Update":
+                patch = json.loads(params.unpack()[0])
+                self.apply_patch(patch)
+                inv.return_value(None)
+            else:
+                inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod",
+                                      method)
+        except Exception as e:  # report, never crash the engine on bad input
+            C.log(f"D-Bus {method} failed: {e!r}")
+            inv.return_dbus_error("io.sluice.Engine.Error", str(e))
+
+    def apply_patch(self, patch):
+        moves = patch.get("move_apps")
+        if isinstance(moves, dict):
+            for key, sink in moves.items():
+                self.move_app(str(key), str(sink))
+        st = self.state
+        clean = {}
+        if "hw_strip_count" in patch:
+            clean["hw_strip_count"] = int(patch["hw_strip_count"])
+        if "hw_bus_count" in patch:
+            clean["hw_bus_count"] = int(patch["hw_bus_count"])
+        for sid, sp in (patch.get("strips") or {}).items():
+            if sid not in st["strips"] or not isinstance(sp, dict):
+                continue
+            c = {}
+            if "label" in sp:
+                c["label"] = str(sp["label"])[:STRIP_LABEL_MAX]
+            if "gain_db" in sp:
+                c["gain_db"] = C.clamp(float(sp["gain_db"]), C.GAIN_MIN_DB, C.GAIN_MAX_DB)
+            for k in ("mute", "solo"):
+                if k in sp:
+                    c[k] = bool(sp[k])
+            if "routes" in sp:
+                c["routes"] = sorted({str(r) for r in sp["routes"]})
+            if "source" in sp and sid.startswith("hw"):
+                c["source"] = None if sp["source"] is None else str(sp["source"])
+            clean.setdefault("strips", {})[sid] = c
+        for bid, bp in (patch.get("buses") or {}).items():
+            if not isinstance(bp, dict) or not re.fullmatch(r"[AB]\d+", bid):
+                continue
+            if bid not in st["buses"]:
+                continue
+            c = {}
+            if "gain_db" in bp:
+                c["gain_db"] = C.clamp(float(bp["gain_db"]), C.GAIN_MIN_DB, C.GAIN_MAX_DB)
+            if "mute" in bp:
+                c["mute"] = bool(bp["mute"])
+            if "device" in bp and bid.startswith("A"):
+                c["device"] = None if bp["device"] is None else str(bp["device"])
+            clean.setdefault("buses", {})[bid] = c
+        present = {C.virtual_strip_id(e["name"])
+                   for e in self.inventory.get("virtual_sinks", [])}
+        forgot = False
+        for sid in patch.get("forget_strips") or []:
+            if sid.startswith("v-") and sid in st["strips"] and sid not in present:
+                del st["strips"][sid]
+                forgot = True
+        if not clean and not forgot:
+            return
+        C.deep_merge(st, clean)
+        C.normalise_state(st)
+        self.schedule_save()
+        self.reconcile()
+
+    def schedule_save(self):
+        if self.save_timer:
+            GLib.source_remove(self.save_timer)
+        self.save_timer = GLib.timeout_add(400, self._save_now)
+
+    def _save_now(self):
+        self.save_timer = 0
+        try:
+            C.save_state(self.state)
+        except OSError as e:
+            C.log(f"could not save state: {e}")
+        return False
+
+    def snapshot_json(self):
+        return json.dumps({
+            "state": self.state,
+            "inventory": self.inventory,
+            "layout": self.layout,
+            "nodes": self.node_status,
+            "apps": self.apps,
+            "engine": {"version": __version__, "pid": os.getpid()},
+        }, sort_keys=True)
+
+    def emit_if_changed(self):
+        snap = self.snapshot_json()
+        if snap == self.last_snapshot:
+            return
+        self.last_snapshot = snap
+        if self.conn is not None:
+            self.conn.emit_signal(None, C.ENGINE_OBJECT_PATH, C.ENGINE_INTERFACE,
+                                  "Changed", GLib.Variant("(s)", (snap,)))
+
+    # ----------------------------------------------------------- discovery
+
+    def scan_inventory(self):
+        g = self.graph
+        hw_sources, hw_sinks, v_sinks, v_sources = [], [], [], []
+        for nid, n in g.nodes().items():
+            p = n["info"].get("props", {})
+            name = p.get("node.name", "")
+            if not name or name.startswith(C.NODE_PREFIX):
+                continue
+            mc = p.get("media.class", "")
+            desc = p.get("node.description") or p.get("node.nick") or name
+            hw = "device.id" in p
+            e = {"name": name, "description": desc}
+            if mc == "Audio/Sink":
+                (hw_sinks if hw else v_sinks).append(e)
+            elif mc == "Audio/Source" and hw:
+                hw_sources.append(e)
+            elif mc in ("Audio/Source", "Audio/Source/Virtual") and not hw:
+                v_sources.append(e)
+        hw_sources.sort(key=lambda e: e["description"].lower())
+        hw_sinks.sort(key=lambda e: e["description"].lower())
+        v_sinks.sort(key=lambda e: e["name"])
+        v_sources.sort(key=lambda e: e["name"])
+        return {"hw_sources": hw_sources, "hw_sinks": hw_sinks,
+                "virtual_sinks": v_sinks, "virtual_sources": v_sources}
+
+    def adopt_virtual_devices(self, inv):
+        """Give each virtual sink a strip and each virtual source a B bus."""
+        st = self.state
+        changed = False
+        for v in inv["virtual_sinks"]:
+            sid = C.virtual_strip_id(v["name"])
+            if sid not in st["strips"]:
+                s = C.default_strip(v["description"])
+                s["sink"] = v["name"]
+                st["strips"][sid] = s
+                changed = True
+        mapped = {b.get("device") for bid, b in st["buses"].items()
+                  if bid.startswith("B")}
+        for v in inv["virtual_sources"]:
+            if v["name"] in mapped:
+                continue
+            bid = None
+            m = (re.search(r"\bB\s*(\d+)\b", v["description"])
+                 or re.search(r"b(\d+)$", v["name"]))
+            if m and f"B{int(m.group(1))}" not in st["buses"]:
+                bid = f"B{int(m.group(1))}"
+            n = 1
+            while bid is None:
+                if f"B{n}" not in st["buses"]:
+                    bid = f"B{n}"
+                n += 1
+            st["buses"][bid] = {"device": v["name"], "gain_db": 0.0, "mute": False}
+            mapped.add(v["name"])
+            changed = True
+        if changed:
+            C.normalise_state(st)
+        return changed
+
+    def loopback_partner(self, node_id, want_class="Stream/Output/Audio"):
+        """The other half of a loopback module (same link group)."""
+        g = self.graph
+        p = g.props(node_id)
+        group = p.get("node.link-group") or p.get("node.group")
+        if not group or not str(group).startswith("loopback"):
+            return None
+        for nid, n in g.nodes().items():
+            if nid == node_id:
+                continue
+            q = n["info"].get("props", {})
+            if (q.get("node.link-group") or q.get("node.group")) == group \
+                    and q.get("media.class") == want_class:
+                return nid
+        return None
+
+    # ---------------------------------------------------------------- apps
+
+    def app_info(self, p):
+        """Display name and icon for a playback stream's program. A Flatpak's
+        own app id or a matching .desktop file gives the name people know
+        (Greenlight's streams call themselves "Chromium")."""
+        app_name = p.get("application.name") or p.get("node.description") \
+            or p.get("node.name") or "Unknown"
+        app_id = p.get("pipewire.access.portal.app_id") or ""
+        binary = p.get("application.process.binary") or ""
+        key = f"{app_name}|{app_id or binary}"
+        cached = self.app_info_cache.get(key)
+        if cached:
+            return cached
+        name, icon = app_name, p.get("application.icon_name") or ""
+        candidates = [app_id, binary, app_name.lower().replace(" ", "-")]
+        for cand in candidates:
+            if not cand:
+                continue
+            try:
+                info = Gio.DesktopAppInfo.new(f"{cand}.desktop")
+            except (TypeError, GLib.Error):
+                info = None
+            if info is not None:
+                name = info.get_name() or name
+                gicon = info.get_icon()
+                icon = icon or (gicon.to_string() if gicon else "")
+                break
+        out = {"key": key, "name": name, "app_name": app_name,
+               "icon": icon or binary or ""}
+        if len(self.app_info_cache) > 200:
+            self.app_info_cache.clear()
+        self.app_info_cache[key] = out
+        return out
+
+    def scan_apps(self):
+        """Programs with a playback stream, grouped per program, and the
+        output device(s) each one is linked to right now."""
+        g = self.graph
+        nodes = g.nodes()
+        sinks = {}
+        for nid, n in nodes.items():
+            p = n["info"].get("props", {})
+            if p.get("media.class") == "Audio/Sink":
+                sinks[nid] = p.get("node.name")
+        linked = {}
+        for link in g.links():
+            if link["in_node"] in sinks:
+                linked.setdefault(link["out_node"], set()).add(sinks[link["in_node"]])
+        apps = {}
+        for nid, n in nodes.items():
+            p = n["info"].get("props", {})
+            if p.get("media.class") != "Stream/Output/Audio":
+                continue
+            if p.get("node.name", "").startswith(C.NODE_PREFIX):
+                continue
+            group = str(p.get("node.link-group") or p.get("node.group") or "")
+            if group.startswith("loopback"):   # half of a virtual device
+                continue
+            info = self.app_info(p)
+            a = apps.setdefault(info["key"], dict(info, streams=[], sinks=set()))
+            a["streams"].append({"id": nid, "serial": p.get("object.serial")})
+            a["sinks"] |= linked.get(nid, set())
+        out = []
+        for a in apps.values():
+            a["streams"].sort(key=lambda s: s["id"])
+            a["sinks"] = sorted(a["sinks"])
+            out.append(a)
+        out.sort(key=lambda a: (a["name"].lower(), a["key"]))
+        return out
+
+    def move_app(self, key, sink):
+        """Send every playback stream of one program to the sink `sink`."""
+        inv = self.inventory
+        # skip (not fail) bad requests: a move can share a batched patch
+        # with fader changes that must still go through
+        if sink not in {e["name"] for e in inv.get("hw_sinks", []) + inv.get("virtual_sinks", [])}:
+            C.log(f"move: no output device named {sink!r}")
+            return
+        app = next((a for a in self.apps if a["key"] == key), None)
+        if app is None:
+            C.log(f"move: no program {key!r} is playing")
+            return
+        C.log(f"moving {app['name']} ({len(app['streams'])} stream(s)) to {sink}")
+        for s in app["streams"]:
+            if shutil.which("pactl") and s["serial"] is not None:
+                # pipewire-pulse sets the stream's target in the "default"
+                # metadata; WirePlumber moves it and remembers it per program
+                self.run(["pactl", "move-sink-input", str(s["serial"]), sink])
+            else:
+                self.run(["pw-metadata", str(s["id"]), "target.object", sink, "Spa:String"])
+
+    def strip_source_ports(self, sid):
+        g = self.graph
+        s = self.state["strips"][sid]
+        if sid.startswith("hw"):
+            nid = g.node_id(s.get("source")) if s.get("source") else None
+            return g.ports(nid, "output", monitor=False) if nid else []
+        nid = g.node_id(s.get("sink"))
+        if nid is None:
+            return []
+        partner = self.loopback_partner(nid)
+        if partner is not None:
+            return g.ports(partner, "output", monitor=False)
+        return g.ports(nid, "output", monitor=True)
+
+    def default_node(self, key):
+        for o in self.graph.objects.values():
+            if o.get("type") != "PipeWire:Interface:Metadata":
+                continue
+            if o.get("props", {}).get("metadata.name") != "default" and \
+                    (o.get("info") or {}).get("props", {}).get("metadata.name") != "default":
+                continue
+            for item in o.get("metadata", []) or []:
+                if item.get("key") == key:
+                    val = item.get("value")
+                    if isinstance(val, dict):
+                        return val.get("name")
+        return None
+
+    # ---------------------------------------------- first-run wiring import
+
+    def import_existing_wiring(self, inv):
+        """Read how the virtual devices are wired today and copy that into
+        strip routes, so taking over changes nothing you can hear."""
+        g = self.graph
+        st = self.state
+        hw_sinks = {e["name"] for e in inv["hw_sinks"]}
+        legacy = set()
+        a_order = []
+        reached_by = {}
+        for v in inv["virtual_sinks"]:
+            nid = g.node_id(v["name"])
+            reached = self.trace_to_hardware(nid, hw_sinks, legacy)
+            reached_by[C.virtual_strip_id(v["name"])] = reached
+            for name in reached:
+                if name not in a_order:
+                    a_order.append(name)
+        if not a_order:
+            dflt = self.default_node("default.audio.sink")
+            if dflt in hw_sinks:
+                a_order.append(dflt)
+            elif inv["hw_sinks"]:
+                a_order.append(inv["hw_sinks"][0]["name"])
+        if len(a_order) > st["hw_bus_count"]:
+            st["hw_bus_count"] = min(len(a_order), C.MAX_HW_BUSES)
+            C.normalise_state(st)
+        for i, name in enumerate(a_order[:st["hw_bus_count"]], 1):
+            st["buses"][f"A{i}"]["device"] = name
+        for sid, reached in reached_by.items():
+            routes = [f"A{a_order.index(n) + 1}" for n in reached
+                      if a_order.index(n) < st["hw_bus_count"]]
+            st["strips"][sid]["routes"] = sorted(routes)
+        src = self.default_node("default.audio.source")
+        hw_src = {e["name"] for e in inv["hw_sources"]}
+        if src in hw_src:
+            st["strips"]["hw1"]["source"] = src
+        elif inv["hw_sources"]:
+            st["strips"]["hw1"]["source"] = inv["hw_sources"][0]["name"]
+        st["legacy_unlink"] = sorted(legacy)
+        st["imported"] = True
+        C.log("imported existing wiring: " + json.dumps({
+            "A buses": {f"A{i}": n for i, n in enumerate(a_order, 1)},
+            "routes": {sid: st["strips"][sid]["routes"] for sid in reached_by},
+            "legacy loopbacks": sorted(legacy)}))
+        C.save_state(st)
+
+    def trace_to_hardware(self, start, hw_sinks, legacy):
+        g = self.graph
+        reached, seen, queue = [], set(), [start]
+        while queue:
+            nid = queue.pop(0)
+            if nid is None or nid in seen:
+                continue
+            seen.add(nid)
+            mc = g.props(nid).get("media.class", "")
+            if mc == "Audio/Sink":
+                ports = g.ports(nid, "output", monitor=True)
+                partner = self.loopback_partner(nid)
+                if partner is not None:
+                    ports += g.ports(partner, "output", monitor=False)
+            elif mc == "Stream/Output/Audio":
+                ports = g.ports(nid, "output", monitor=False)
+            else:
+                continue
+            port_ids = {p.id for p in ports}
+            for link in g.links():
+                if link["out_port"] not in port_ids:
+                    continue
+                tgt = link["in_node"]
+                tp = g.props(tgt)
+                tname = tp.get("node.name", "")
+                tmc = tp.get("media.class", "")
+                if tname.startswith(C.NODE_PREFIX):
+                    continue
+                if tmc == "Audio/Sink":
+                    if tname in hw_sinks:
+                        if tname not in reached:
+                            reached.append(tname)
+                    else:
+                        queue.append(tgt)
+                elif tmc == "Stream/Input/Audio":
+                    partner = self.loopback_partner(tgt)
+                    if partner is not None:
+                        legacy.add(g.props(partner).get("node.name"))
+                        queue.append(partner)
+        return reached
+
+    # ------------------------------------------------------------ reconcile
+
+    def queue_reconcile(self):
+        if not self.reconcile_queued:
+            self.reconcile_queued = True
+            GLib.idle_add(self._reconcile_idle)
+
+    def _reconcile_idle(self):
+        self.reconcile_queued = False
+        self.reconcile()
+        return False
+
+    def is_pending(self, key):
+        return self.pending.get(key, 0) > time.monotonic()
+
+    def mark_pending(self, key):
+        self.pending[key] = time.monotonic() + PENDING_SECONDS
+
+    def reconcile(self):
+        g = self.graph
+        if not g.ready:
+            return
+        st = self.state
+        inv = self.scan_inventory()
+        if self.adopt_virtual_devices(inv):
+            self.schedule_save()
+        if self.need_import:
+            self.import_existing_wiring(inv)
+            self.need_import = False
+        self.inventory = inv
+        self.apps = self.scan_apps()
+
+        present_sinks = {e["name"] for e in inv["virtual_sinks"]}
+        present_vsrc = {e["name"] for e in inv["virtual_sources"]}
+        hw_strips = C.hw_strip_ids(st)
+        v_strips = [C.virtual_strip_id(n) for n in sorted(present_sinks)]
+        hw_buses = C.hw_bus_ids(st)
+        v_buses = sorted((bid for bid, b in st["buses"].items()
+                          if bid.startswith("B") and b.get("device") in present_vsrc),
+                         key=lambda b: int(b[1:]))
+        self.layout = {"hw_strips": hw_strips, "virtual_strips": v_strips,
+                       "hw_buses": hw_buses, "virtual_buses": v_buses}
+
+        # which gain stages should exist
+        wanted = {}
+        for sid in hw_strips:
+            if st["strips"][sid].get("source"):
+                wanted[f"strip.{sid}"] = f"Sluice strip {sid.upper()}"
+        for sid in v_strips:
+            sink = st["strips"][sid]["sink"]
+            desc = next((e["description"] for e in inv["virtual_sinks"]
+                         if e["name"] == sink), sink)
+            wanted[f"strip.{sid}"] = f"Sluice strip {desc}"
+        for bid in hw_buses + v_buses:
+            if st["buses"][bid].get("device"):
+                wanted[f"bus.{bid}"] = f"Sluice bus {bid}"
+        self.sync_children(wanted)
+
+        # gains and mutes; a stage is "ready" once PipeWire shows our values
+        active_strips = [k[6:] for k in wanted if k.startswith("strip.")]
+        mutes = C.effective_mutes(st, active_strips)
+        ready = {}
+        status = {}
+        for key, ch in self.children.items():
+            nid = g.node_id(ch.out_name)
+            in_id = g.node_id(ch.in_name)
+            if key.startswith("strip."):
+                sid = key[6:]
+                gain, mute = st["strips"][sid]["gain_db"], mutes.get(sid, False)
+            else:
+                b = st["buses"][key[4:]]
+                gain, mute = b["gain_db"], b["mute"]
+            ok = False
+            if nid is not None and in_id is not None:
+                if self.apply_volume(nid, gain, mute):
+                    self.armed.add(nid)
+                ok = nid in self.armed
+            ready[key] = ok
+            status[key] = {"present": nid is not None and in_id is not None,
+                           "ready": ok}
+        live = set(g.nodes())
+        self.armed &= live
+        self.vol_sent = {k: v for k, v in self.vol_sent.items() if k in live}
+        self.node_status = status
+
+        self.sync_links(inv, ready, active_strips)
+        self.emit_if_changed()
+
+    def sync_children(self, wanted):
+        now = time.monotonic()
+        for key in list(self.children):
+            if key not in wanted:
+                self.children.pop(key).stop()
+        for key, desc in wanted.items():
+            ch = self.children.get(key)
+            if ch is None:
+                ch = self.children[key] = Child(key, desc)
+            if C.DRY_RUN:
+                continue  # never create real nodes next to a live engine's
+            if not ch.alive() and ch.proc is None and ch.next_start <= now:
+                C.log(f"starting {ch.out_name}")
+                ch.start()
+
+    def apply_volume(self, nid, gain_db, mute):
+        vols, cur_mute = self.graph.node_volume(nid)
+        lin = C.db_to_linear(gain_db)
+        if vols:
+            same = all(abs(v - lin) <= 1e-4 + 1e-3 * lin for v in vols) \
+                and bool(cur_mute) == bool(mute)
+            if same:
+                return True
+        n = len(vols) if vols else 2
+        if C.DRY_RUN:
+            return True
+        # resend only if we have not just asked for exactly this; a different
+        # value sent in between (mute, unmute, mute...) must not block it
+        # One pw-cli per node at a time, so changes can't land out of order;
+        # while one runs, newer values wait and only the latest is sent.
+        if nid in self.vol_inflight:
+            return False
+        want = (round(lin, 6), bool(mute))
+        last = self.vol_sent.get(nid)
+        now = time.monotonic()
+        if last is None or last[0] != want or now - last[1] > PENDING_SECONDS:
+            self.vol_sent[nid] = (want, now)
+            vol_list = ", ".join(f"{lin:.6f}" for _ in range(n))
+            proc = self.run(["pw-cli", "set-param", str(nid), "Props",
+                             f"{{ mute: {'true' if mute else 'false'}, "
+                             f"channelVolumes: [ {vol_list} ] }}"])
+            if proc is not None:
+                self.vol_inflight.add(nid)
+                proc.wait_async(None, self._volume_done, nid)
+        return False
+
+    def _volume_done(self, proc, res, nid):
+        try:
+            proc.wait_finish(res)
+        except GLib.Error:
+            pass
+        self.vol_inflight.discard(nid)
+        self.queue_reconcile()
+
+    def meter_targets(self):
+        """{('strip'|'bus', id, 'L'|'R'): meter input Port}"""
+        g = self.graph
+        out = {}
+        meter_nodes = []
+        for nid, n in g.nodes().items():
+            name = n["info"].get("props", {}).get("node.name", "")
+            if name.startswith(C.METER_NODE_PREFIX):
+                meter_nodes.append(nid)
+                for p in g.ports(nid, "input"):
+                    parts = p.name.split(".")
+                    if len(parts) == 3 and parts[0] in ("strip", "bus") \
+                            and parts[2] in ("L", "R"):
+                        out[(parts[0], parts[1], parts[2])] = p
+        return out, meter_nodes
+
+    def sync_links(self, inv, ready, active_strips):
+        g = self.graph
+        st = self.state
+        meters, meter_nodes = self.meter_targets()
+
+        def node_ports(name, direction):
+            nid = g.node_id(name)
+            if nid is None:
+                return []
+            return g.ports(nid, direction, monitor=False if direction == "output" else None)
+
+        def meter_pairs(kind, ident, out_ports):
+            pairs = set()
+            for i, side in enumerate(("L", "R")):
+                mp = meters.get((kind, ident, side))
+                if mp is not None and out_ports:
+                    want_ch = "FL" if side == "L" else "FR"
+                    src = next((p for p in out_ports if p.channel == want_ch),
+                               out_ports[min(i, len(out_ports) - 1)])
+                    pairs.add((src.id, mp.id))
+            return pairs
+
+        want = set()
+        bus_fed = set()
+        for sid in active_strips:
+            key = f"strip.{sid}"
+            if not ready.get(key):
+                continue
+            s_out = node_ports(C.strip_node(sid), "output")
+            s_in = node_ports(C.strip_node(sid) + ".in", "input")
+            routed = False
+            for bid in st["strips"][sid]["routes"]:
+                if not ready.get(f"bus.{bid}"):
+                    continue
+                pairs = map_ports(s_out, node_ports(C.bus_node(bid) + ".in", "input"))
+                if pairs:
+                    want |= pairs
+                    routed = True
+                    bus_fed.add(bid)
+            mp = meter_pairs("strip", sid, s_out)
+            want |= mp
+            if routed or mp:
+                want |= map_ports(self.strip_source_ports(sid), s_in)
+
+        for key in self.children:
+            if not key.startswith("bus.") or not ready.get(key):
+                continue
+            bid = key[4:]
+            b_out = node_ports(C.bus_node(bid), "output")
+            if bid in bus_fed:
+                dev = g.node_id(st["buses"][bid].get("device"))
+                if dev is not None:
+                    want |= map_ports(b_out, g.ports(dev, "input"))
+            want |= meter_pairs("bus", bid, b_out)
+
+        # which existing links are ours to keep or remove
+        managed_in = set(meter_nodes)
+        managed_out = set()
+        for ch in self.children.values():
+            for name, bucket in ((ch.in_name, managed_in), (ch.out_name, managed_out)):
+                nid = g.node_id(name)
+                if nid is not None:
+                    bucket.add(nid)
+        for sid in active_strips:
+            if sid.startswith("v-"):
+                nid = g.node_id(st["strips"][sid].get("sink"))
+                partner = self.loopback_partner(nid) if nid is not None else None
+                if partner is not None:
+                    managed_out.add(partner)
+        for name in st.get("legacy_unlink", []):
+            nid = g.node_id(name)
+            if nid is not None:
+                managed_out.add(nid)
+
+        current = {}
+        for link in g.links():
+            if link["in_node"] in managed_in or link["out_node"] in managed_out:
+                current[(link["out_port"], link["in_port"])] = link["id"]
+
+        for pair in want - current.keys():
+            key = ("link",) + pair
+            if not self.is_pending(key):
+                self.mark_pending(key)
+                self.run(["pw-link", str(pair[0]), str(pair[1])])
+        for pair, link_id in current.items():
+            if pair in want:
+                continue
+            key = ("unlink", link_id)
+            if not self.is_pending(key):
+                self.mark_pending(key)
+                self.run(["pw-link", "-d", str(link_id)])
+
+    def run(self, argv):
+        if C.DRY_RUN:
+            C.log("DRY RUN would run: " + " ".join(self.describe_arg(a) for a in argv))
+            return
+        try:
+            return Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE
+                                      | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error as e:
+            C.log(f"{argv[0]} failed: {e.message}")
+            return None
+
+
+    def describe_arg(self, a):
+        """For dry-run logs: show port/link ids with their names."""
+        if not a.isdigit():
+            return a
+        o = self.graph.objects.get(int(a))
+        if not o:
+            return a
+        info = o.get("info") or {}
+        if o["type"].endswith("Port"):
+            pp = info.get("props", {})
+            node = self.graph.props(pp.get("node.id")).get("node.name", "?")
+            return f"{a}[{node}:{pp.get('port.name')}]"
+        if o["type"].endswith("Link"):
+            return f"{a}[{self.describe_arg(str(info.get('output-port-id')))} -> " \
+                   f"{self.describe_arg(str(info.get('input-port-id')))}]"
+        return a
+
+
+def main():
+    loop = GLib.MainLoop()
+    engine = Engine(loop)
+    engine.exit_code = 0
+    C.log(f"Sluice engine {__version__} running (pid {os.getpid()})")
+    loop.run()
+    sys.exit(engine.exit_code)
+
+
+if __name__ == "__main__":
+    main()
