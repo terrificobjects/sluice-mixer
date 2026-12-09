@@ -46,6 +46,7 @@ BTN_H = 26   # height of every small button (routes, M, S, Mute)
 BTN_GAP = 6  # space between route buttons
 ROUTE_COLS = 3
 STRIP_MARGIN = 10
+COMBO_W = 260  # app output/input pickers
 STRIP_W = ROUTE_COLS * BTN_W + (ROUTE_COLS - 1) * BTN_GAP + 2 * STRIP_MARGIN + 2  # +2: 1px frame border
 
 STYLE = """
@@ -77,6 +78,7 @@ QSlider::groove:vertical { background: #0e1015; width: 6px; border-radius: 3px; 
 QSlider::handle:vertical { background: #c9ced8; border: 1px solid #6d7484; height: 22px;
     margin: 0 -9px; border-radius: 3px; }
 QSlider::handle:vertical:hover { background: #ffffff; }
+QFrame#windowRow { background: #1e222c; border: 1px dashed #343b4b; border-radius: 6px; }
 QLabel#banner { background: #5a2a1f; color: #ffd9cf; padding: 6px 10px; border-radius: 6px; }
 QPushButton { background: #2d3240; border: 1px solid #3b4252; border-radius: 4px; padding: 4px 10px; }
 QPushButton:hover { background: #363c4c; }
@@ -535,9 +537,7 @@ class DeviceCombo(QComboBox):
         super().__init__()
         self.on_pick = on_pick
         self._sig = None
-        self.setMinimumWidth(230)
-        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.setMinimumContentsLength(22)
+        self.setFixedWidth(COMBO_W)
         self.activated.connect(lambda i: self.on_pick(self.itemData(i)))
 
     def update_choices(self, choices, current):
@@ -611,6 +611,67 @@ class AppRow(QFrame):
                                   else "color: #8a93a6; font-size: 8.5pt;")
         self.out_combo.update_choices(device_choices(snap, "out"), rule.get("output"))
         self.in_combo.update_choices(device_choices(snap, "in"), rule.get("input"))
+
+
+class WindowRow(QFrame):
+    """One playing/recording window of an app, with its own output or input."""
+
+    def __init__(self, panel, rid, row):
+        super().__init__()
+        self.setObjectName("windowRow")
+        self.rid, self.wid, self.dir = rid, row["id"], row["dir"]
+        h = QHBoxLayout(self)
+        h.setContentsMargins(58, 4, 12, 4)
+        h.setSpacing(12)
+        arrow = QLabel("↳")
+        arrow.setStyleSheet("color: #6b7486; font-size: 13pt;")
+        h.addWidget(arrow)
+        names = QVBoxLayout()
+        names.setSpacing(1)
+        self.name = QLabel()
+        names.addWidget(self.name)
+        self.status = QLabel()
+        self.status.setStyleSheet("color: #8a93a6; font-size: 8.5pt;")
+        names.addWidget(self.status)
+        h.addLayout(names, 1)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        t = QLabel("THIS WINDOW'S " + ("OUTPUT" if self.dir == "out" else "INPUT"))
+        t.setObjectName("sectionTitle")
+        col.addWidget(t)
+        self.combo = DeviceCombo(lambda dev: panel.win.send(
+            {"app_windows": {rid: {self.wid: {"device": dev}}}}))
+        col.addWidget(self.combo)
+        h.addLayout(col)
+        if self.dir == "out":   # line up under the app row's Output column
+            spacer = QWidget()
+            spacer.setFixedWidth(COMBO_W)
+            h.addWidget(spacer)
+        rm = QToolButton()
+        rm.setText("✕")
+        rm.setFixedSize(BTN_H + 4, BTN_H + 4)
+        rm.setToolTip("Remove this row: the window follows the app's own choice again")
+        rm.clicked.connect(lambda: panel.win.send({"app_windows": {rid: {self.wid: None}}}))
+        h.addWidget(rm, 0, Qt.AlignBottom)
+
+    def update_from(self, row, rule, snap):
+        icon = "▶" if self.dir == "out" else "●"
+        self.name.setText(f"{icon}  {row['label']}")
+        self.name.setToolTip(row.get("media") or "")
+        if row["active"]:
+            cur = ", ".join(device_label(snap, d) for d in row["current"]) or "…"
+            self.status.setText(("playing on " if self.dir == "out" else "recording from ") + cur)
+            self.status.setStyleSheet("color: #7fd69a; font-size: 8.5pt;")
+        else:
+            self.status.setText(f"stopped – this row closes in {row['expires_in']} s "
+                                "unless it plays again")
+            self.status.setStyleSheet("color: #d6b35a; font-size: 8.5pt;")
+        kind = "out" if self.dir == "out" else "in"
+        default = rule.get("output" if kind == "out" else "input")
+        dl = device_label(snap, default) if default else "System default"
+        choices = [(None, f"App default ({dl})")] + [
+            c for c in device_choices(snap, kind) if c[0] is not None]
+        self.combo.update_choices(choices, row.get("device"))
 
 
 class AddAppDialog(QDialog):
@@ -724,6 +785,8 @@ class AppsPanel(QWidget):
         outer.addWidget(sec, 1)
 
         self.row_widgets = {}
+        self.boxes = {}
+        self.win_rows = {}
         self.rule_ids = None
         self.unlisted_sig = None
 
@@ -738,16 +801,36 @@ class AppsPanel(QWidget):
         order = sorted(rules, key=lambda r: rules[r]["name"].lower())
         if tuple(order) != self.rule_ids:
             self.rule_ids = tuple(order)
-            for w in self.row_widgets.values():
-                w.deleteLater()
-            self.row_widgets = {}
+            for box in self.boxes.values():
+                box.deleteLater()
+            self.row_widgets, self.boxes, self.win_rows = {}, {}, {}
             for i, rid in enumerate(order):
+                box = QWidget()
+                bl = QVBoxLayout(box)
+                bl.setContentsMargins(0, 0, 0, 0)
+                bl.setSpacing(2)
                 w = self.row_widgets[rid] = AppRow(self, rid, rules[rid])
-                self.rows.insertWidget(i, w)
+                bl.addWidget(w)
+                self.boxes[rid] = box
+                self.win_rows[rid] = {}
+                self.rows.insertWidget(i, box)
         self.empty.setVisible(not rules)
         status = snap.get("app_status", {})
+        windows = snap.get("app_windows", {})
         for rid, w in self.row_widgets.items():
             w.update_from(rules[rid], status.get(rid, {}), snap)
+            rows = windows.get(rid, [])
+            have = self.win_rows[rid]
+            ids = [r["id"] for r in rows]
+            if list(have) != ids:
+                for wr in have.values():
+                    wr.deleteLater()
+                have.clear()
+                for r in rows:
+                    wr = have[r["id"]] = WindowRow(self, rid, r)
+                    self.boxes[rid].layout().addWidget(wr)
+            for r in rows:
+                have[r["id"]].update_from(r, rules[rid], snap)
 
         unlisted = snap.get("unlisted", [])
         sig = tuple((u["desktop_id"], u["stream"]) for u in unlisted)
@@ -771,7 +854,7 @@ class AppsPanel(QWidget):
 class LayoutDialog(QDialog):
     def __init__(self, win, st):
         super().__init__(win)
-        self.setWindowTitle("Strips and buses")
+        self.setWindowTitle("Sluice settings")
         form = QFormLayout(self)
         note = QLabel("Virtual inputs (A1–A3) and B buses follow the virtual "
                       "devices PipeWire has, so they are not counted here.")
@@ -787,6 +870,17 @@ class LayoutDialog(QDialog):
         a.setValue(st["hw_bus_count"])
         a.valueChanged.connect(lambda v: win.send({"hw_bus_count": v}))
         form.addRow("Hardware out buses (A)", a)
+        sep = QLabel("<b>Apps</b>")
+        form.addRow(sep)
+        linger = QSpinBox()
+        linger.setRange(5, 3600)
+        linger.setSuffix(" s")
+        linger.setValue(int(st.get("settings", {}).get("window_linger_s", 30)))
+        linger.setToolTip("When two or more windows of an app play at once, each gets "
+                          "its own row. A window that stops keeps its row (and its "
+                          "choice) this long, in case it plays again.")
+        linger.valueChanged.connect(lambda v: win.send({"settings": {"window_linger_s": v}}))
+        form.addRow("Keep a stopped window's row for", linger)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         bb.rejected.connect(self.accept)
         form.addRow(bb)
@@ -866,7 +960,7 @@ class MixerWindow(QMainWindow):
         menu_btn.setPopupMode(QToolButton.InstantPopup)
         menu_btn.setObjectName("menu")
         m = QMenu(menu_btn)
-        m.addAction("Strips and buses…", self.show_layout_dialog)
+        m.addAction("Settings…", self.show_layout_dialog)
         m.addAction("Open qpwgraph", self.open_qpwgraph)
         m.addAction("Open Volume Control (pavucontrol)", self.open_pavucontrol)
         m.addAction("Restart routing engine", self.restart_engine)
@@ -1172,6 +1266,8 @@ class Tray(QSystemTrayIcon):
         self.engine_up = True
         st, lay = snap["state"], snap["layout"]
         sig = json.dumps([lay, st.get("app_rules"), snap.get("app_status"),
+                          [(r, [(w["id"], w["device"], w["active"]) for w in ws])
+                           for r, ws in snap.get("app_windows", {}).items()],
                           {k: (v["label"], v["routes"], v["mute"]) for k, v in st["strips"].items()},
                           {k: v["mute"] for k, v in st["buses"].items()}], sort_keys=True)
         if sig != self._sig and not self.menu.isVisible():
@@ -1214,6 +1310,24 @@ class Tray(QSystemTrayIcon):
                         act.triggered.connect(
                             lambda _=False, x=rid, f=field, n=name:
                             self._send({"app_rules": {x: {f: n}}}))
+                wrows = snap.get("app_windows", {}).get(rid, [])
+                if wrows:
+                    sub.addSection("Windows")
+                for wr in wrows:
+                    kind = wr["dir"]
+                    state = "" if wr["active"] else f"  (stopped, {wr['expires_in']} s)"
+                    wm = sub.addMenu(("▶ " if kind == "out" else "● ") + wr["label"] + state)
+                    grp = QActionGroup(wm)
+                    choices = [(None, "App default")] + [
+                        c for c in device_choices(snap, kind) if c[0] is not None]
+                    for name, label in choices:
+                        act = wm.addAction(label)
+                        act.setCheckable(True)
+                        act.setChecked(wr.get("device") == name)
+                        grp.addAction(act)
+                        act.triggered.connect(
+                            lambda _=False, x=rid, w=wr["id"], n=name:
+                            self._send({"app_windows": {x: {w: {"device": n}}}}))
             m.addAction(QIcon.fromTheme("list-add"), "Add app…", self.app.add_app)
             m.addSection("Strips")
             bus_ids = lay["hw_buses"] + lay["virtual_buses"]

@@ -167,6 +167,14 @@ class Engine:
         self.app_status = {}
         self.unlisted = []
         self.guess_cache = {}
+        self.windows = {}         # rid -> {row id: window} (not saved: windows come and go)
+        self.window_seq = 0
+        self.dismissed = set()    # streams whose row the user removed
+        self.overridden = set()   # streams moved by a per-window choice
+        self.first_seen = {}
+        self.mem_dirty = set()    # (rule, dir) whose WirePlumber memory holds an override
+        self.app_windows = {}
+        self.state.setdefault("settings", {}).setdefault("window_linger_s", 30)
         self.state.setdefault("app_rules", {})
         self.state["app_rules"] = {rid: AR.normalise_rule(r)
                                    for rid, r in self.state["app_rules"].items()}
@@ -223,9 +231,9 @@ class Engine:
                 died = True
             elif ch.alive() and now - getattr(ch, "started", now) > 10:
                 ch.failures = 0
-        if died or any(ch.proc is None and ch.next_start <= now
-                       for ch in self.children.values()):
-            self.queue_reconcile()
+        if died or self.windows or any(ch.proc is None and ch.next_start <= now
+                                       for ch in self.children.values()):
+            self.queue_reconcile()   # (windows: count down and expire their rows)
         return True
 
     # -------------------------------------------------------------- D-Bus
@@ -247,6 +255,7 @@ class Engine:
 
     def apply_patch(self, patch):
         rules_changed = self.patch_app_rules(patch)
+        rules_changed = self.patch_windows(patch) or rules_changed
         moves = patch.get("move_apps")
         if isinstance(moves, dict):
             for key, sink in moves.items():
@@ -324,6 +333,7 @@ class Engine:
             "nodes": self.node_status,
             "apps": self.apps,
             "app_status": self.app_status,
+            "app_windows": self.app_windows,
             "unlisted": self.unlisted,
             "engine": {"version": __version__, "pid": os.getpid()},
         }, sort_keys=True)
@@ -565,6 +575,7 @@ class Engine:
             for rid in gone:
                 C.log(f"app list: {rules[rid]['name']} is no longer installed; removed")
                 del rules[rid]
+                self.windows.pop(rid, None)
             if gone:
                 self.schedule_save()
         out_ok = {e["name"] for e in inv["hw_sinks"] + inv["virtual_sinks"]}
@@ -575,6 +586,7 @@ class Engine:
         listed = {r["desktop_id"] for r in rules.values()}
         unlisted = {}
         live = set()
+        streams = {}   # rid -> [stream dict]
         for nid, n in self.graph.nodes().items():
             p = n["info"].get("props", {})
             mc = p.get("media.class")
@@ -596,12 +608,69 @@ class Engine:
                                                   "playing": False, "recording": False})
                     u["playing" if out else "recording"] = True
                 continue
+            corked = str(p.get("pulse.corked", "false")).lower() == "true"
+            first = self.first_seen.setdefault(nid, now)
+            # a stream that just opened counts as playing before it reaches "running"
+            active = not corked and (n["info"].get("state") == "running" or now - first < 3)
+            streams.setdefault(rid, []).append({
+                "nid": nid, "dir": "out" if out else "in", "props": p, "cur": cur,
+                "active": active, "media": str(p.get("media.name") or "")})
             s = status[rid]
             s["playing" if out else "recording"] = True
             bucket = s["outputs" if out else "inputs"]
             bucket.extend(d for d in cur if d not in bucket)
-            want = rules[rid]["output" if out else "input"]
-            if not want or want not in (out_ok if out else in_ok):
+
+        self.windows = {rid: w for rid, w in self.windows.items() if rid in rules}
+        self.dismissed &= live
+        targets = {}   # nid -> wanted device (or None = leave alone)
+        for rid, rule in rules.items():
+            wins = self.windows.setdefault(rid, {})
+            for d in ("out", "in"):
+                default = rule["output" if d == "out" else "input"]
+                sl = [x for x in streams.get(rid, []) if x["dir"] == d]
+                use_windows = self.update_windows(rid, wins, d, sl, now)
+                for x in sl:
+                    want, override = default, False
+                    if use_windows:
+                        w = next((w for w in wins.values() if w["nid"] == x["nid"]), None)
+                        if w is not None and w["device"]:
+                            want, override = w["device"], True
+                    targets[x["nid"]] = (rid, rule["name"], d, want, override)
+            if not wins:
+                self.windows.pop(rid, None)
+
+        # WirePlumber remembers the last device an app was moved to. After a
+        # per-window override, put the app default back into that memory by
+        # re-applying it to one of the app's streams that is on the default.
+        fixed = set()
+        for nid, (rid, name, d, want, override) in targets.items():
+            if override or (rid, d) not in self.mem_dirty or (rid, d) in fixed:
+                continue
+            if any(o and r == rid and dd == d for r, _, dd, _, o in targets.values()):
+                continue   # some window still overrides; fix later
+            fixed.add((rid, d))
+            self.mem_dirty.discard((rid, d))
+            if want and want == self.enforced.get(nid) and devices.get(nid) == {want}:
+                self.run(["pactl", "move-sink-input" if d == "out" else "move-source-output",
+                          str(self.graph.props(nid).get("object.serial")), want])
+            elif not want and nid not in self.overridden:
+                self.run(["pw-metadata", str(nid), "target.object", "-1"])
+        for nid, (rid, name, d, want, override) in targets.items():
+            ok = out_ok if d == "out" else in_ok
+            cur = devices.get(nid, set())
+            if override:
+                self.overridden.add(nid)
+                self.mem_dirty.add((rid, d))
+            elif not want:
+                # app default is "System default": only undo a window override
+                if nid not in self.overridden:
+                    continue
+                self.overridden.discard(nid)
+                want = self.default_node("default.audio.sink" if d == "out"
+                                         else "default.audio.source")
+                if not want:
+                    continue
+            if want not in ok:
                 continue
             if cur == {want}:
                 self.enforced[nid] = want
@@ -609,16 +678,119 @@ class Engine:
             if self.enforced.get(nid) == want:
                 continue   # moved once already; it is on its way (or the user moved it)
             self.enforced[nid] = want
+            p = self.graph.props(nid)
             serial = p.get("object.serial")
-            C.log(f"app rule: {rules[rid]['name']} {'output' if out else 'input'} -> {want}")
+            C.log(f"app rule: {name} {'output' if d == 'out' else 'input'} "
+                  f"(stream {nid}) -> {want}")
             if shutil.which("pactl") and serial is not None:
-                self.run(["pactl", "move-sink-input" if out else "move-source-output",
+                self.run(["pactl", "move-sink-input" if d == "out" else "move-source-output",
                           str(serial), want])
             else:
                 self.run(["pw-metadata", str(nid), "target.object", want, "Spa:String"])
         self.enforced = {k: v for k, v in self.enforced.items() if k in live}
+        self.overridden &= live
+        self.first_seen = {k: v for k, v in self.first_seen.items() if k in live}
         self.app_status = status
         self.unlisted = sorted(unlisted.values(), key=lambda u: u["name"].lower())
+        self.app_windows = self.windows_snapshot(now)
+
+    # ---------------------------------------------------- per-window rows
+
+    def linger(self):
+        return float(self.state.get("settings", {}).get("window_linger_s", 30))
+
+    def update_windows(self, rid, wins, d, sl, now):
+        """Keep the window sub-rows of one app and direction up to date.
+        Returns True while per-window choices apply (two or more playing)."""
+        mine = {k: w for k, w in wins.items() if w["dir"] == d}
+        by_nid = {w["nid"]: w for w in mine.values() if w["nid"] is not None}
+        cand = [x for x in sl if x["nid"] not in self.dismissed]
+        # a window that was re-opened (Chromium closes a paused tab's stream)
+        # takes back its row: same title, row not bound to a live stream
+        live_ids = {x["nid"] for x in sl}
+        for w in mine.values():
+            if w["nid"] is not None and w["nid"] not in live_ids:
+                w["nid"] = None
+        for x in cand:
+            if x["nid"] in by_nid:
+                continue
+            free = [w for w in mine.values() if w["nid"] is None and w["media"] == x["media"]]
+            if free:
+                w = min(free, key=lambda w: w["seq"])
+                w["nid"] = x["nid"]
+                by_nid[x["nid"]] = w
+        active = [x for x in cand if x["active"]]
+        if mine or len(active) >= 2:
+            for x in cand:
+                if x["nid"] not in by_nid:
+                    self.window_seq += 1
+                    k = f"{d}{self.window_seq}"
+                    w = wins[k] = mine[k] = {
+                        "dir": d, "nid": x["nid"], "media": x["media"], "device": None,
+                        "seq": self.window_seq, "last_active": now}
+                    by_nid[x["nid"]] = w
+        act_ids = {x["nid"] for x in active}
+        for k, w in list(mine.items()):
+            if w["nid"] in act_ids:
+                w["last_active"] = now
+            elif now - w["last_active"] > self.linger():
+                del wins[k], mine[k]
+        if len(mine) < 2:          # one window left: back to the app's own choice
+            for k in list(mine):
+                del wins[k]
+            return False
+        return sum(1 for w in mine.values() if w["nid"] in act_ids) >= 2
+
+    def windows_snapshot(self, now):
+        out = {}
+        devs = self._stream_devices()
+        generic = {"", "playback", "audio stream", "audiostream", "output", "record",
+                   "recording", "capture", "audio capture", "pulseaudio"}
+        for rid, wins in self.windows.items():
+            rows = []
+            for d in ("out", "in"):
+                mine = sorted((w for w in wins.values() if w["dir"] == d), key=lambda w: w["seq"])
+                medias = [w["media"] for w in mine]
+                for i, (k, w) in enumerate(((k, w) for w in mine
+                                            for k, ww in wins.items() if ww is w), 1):
+                    m = w["media"]
+                    label = m if m.lower() not in generic and medias.count(m) == 1 \
+                        else f"Window {i}"
+                    active = w["nid"] is not None and \
+                        self.graph.nodes().get(w["nid"], {}).get("info", {}).get("state") == "running"
+                    left = None if active else max(0, int(self.linger() - (now - w["last_active"])))
+                    rows.append({"id": k, "dir": d, "label": label, "media": m,
+                                 "device": w["device"], "active": active, "expires_in": left,
+                                 "current": sorted(devs.get(w["nid"], set()))
+                                 if w["nid"] is not None else []})
+            if rows:
+                out[rid] = rows
+        return out
+
+    def patch_windows(self, patch):
+        changed = False
+        for rid, wp in (patch.get("app_windows") or {}).items():
+            wins = self.windows.get(rid, {})
+            for k, v in (wp or {}).items():
+                w = wins.get(k)
+                if w is None:
+                    continue
+                if v is None:      # remove the row: that window follows the app again
+                    if w["nid"] is not None:
+                        self.dismissed.add(w["nid"])
+                    del wins[k]
+                elif isinstance(v, dict) and "device" in v:
+                    w["device"] = None if not v["device"] else str(v["device"])
+                changed = True
+        sp = patch.get("settings")
+        if isinstance(sp, dict) and "window_linger_s" in sp:
+            st = self.state.setdefault("settings", {})
+            st["window_linger_s"] = int(C.clamp(int(sp["window_linger_s"]), 5, 3600))
+            changed = True
+            self.schedule_save()
+        if changed:
+            self.enforced.clear()
+        return changed
 
     def move_app(self, key, sink):
         """Send every playback stream of one program to the sink `sink`."""
