@@ -373,8 +373,8 @@ class Strip(QFrame):
         self.solo = tool("S", "solo", "Solo: silence every strip that isn't soloed")
         self.mute.toggled.connect(lambda on: self._on_toggle("mute", on))
         self.solo.toggled.connect(lambda on: self._on_toggle("solo", on))
-        self.reset = tool("⟳", "reset", "Reset: reopen this channel's device and restart its "
-                          "audio path (use when it goes silent)", checkable=False)
+        self.reset = tool("⟳", "reset", "<b>Reset</b><br>Reopens this channel's device and restarts its "
+                          "audio path. Use it when the channel goes silent.", checkable=False)
         self.reset.clicked.connect(lambda: win.reset({"strips": [sid]}))
         for b in (self.mute, self.solo, self.reset):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -491,8 +491,8 @@ class BusStrip(QFrame):
         self.mute = tool("Mute", "mute", "Mute this bus")
         self.mute.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.mute.toggled.connect(self._on_mute)
-        self.reset = tool("⟳", "reset", "Reset: reopen this bus's device and restart its "
-                          "audio path (use when it goes silent)", checkable=False)
+        self.reset = tool("⟳", "reset", "<b>Reset</b><br>Reopens this bus's device and restarts its "
+                          "audio path. Use it when the bus goes silent.", checkable=False)
         self.reset.setFixedWidth(BTN_W)
         self.reset.clicked.connect(lambda: win.reset({"buses": [bid]}))
         row = QHBoxLayout()
@@ -948,6 +948,8 @@ class MixerWindow(QMainWindow):
         self.app = app
         self.setWindowTitle("Sluice")
         self.setWindowIcon(app_icon())
+        # show tooltips even when the window isn't focused (e.g. opened from the tray)
+        self.setAttribute(Qt.WA_AlwaysShowToolTips, True)
         self.resize(1560, 760)
         self.snap = None
         self.layout_sig = None
