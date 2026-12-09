@@ -373,7 +373,10 @@ class Strip(QFrame):
         self.solo = tool("S", "solo", "Solo: silence every strip that isn't soloed")
         self.mute.toggled.connect(lambda on: self._on_toggle("mute", on))
         self.solo.toggled.connect(lambda on: self._on_toggle("solo", on))
-        for b in (self.mute, self.solo):
+        self.reset = tool("⟳", "reset", "Reset: reopen this channel's device and restart its "
+                          "audio path (use when it goes silent)", checkable=False)
+        self.reset.clicked.connect(lambda: win.reset({"strips": [sid]}))
+        for b in (self.mute, self.solo, self.reset):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             row.addWidget(b)
         lay.addLayout(row)
@@ -488,7 +491,15 @@ class BusStrip(QFrame):
         self.mute = tool("Mute", "mute", "Mute this bus")
         self.mute.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.mute.toggled.connect(self._on_mute)
-        lay.addWidget(self.mute)
+        self.reset = tool("⟳", "reset", "Reset: reopen this bus's device and restart its "
+                          "audio path (use when it goes silent)", checkable=False)
+        self.reset.setFixedWidth(BTN_W)
+        self.reset.clicked.connect(lambda: win.reset({"buses": [bid]}))
+        row = QHBoxLayout()
+        row.setSpacing(BTN_GAP)
+        row.addWidget(self.mute, 1)
+        row.addWidget(self.reset)
+        lay.addLayout(row)
         self.updating = False
 
     def _on_mute(self, on):
@@ -978,6 +989,7 @@ class MixerWindow(QMainWindow):
         m.addAction("Settings…", self.show_layout_dialog)
         m.addAction("Open qpwgraph", self.open_qpwgraph)
         m.addAction("Open Volume Control (pavucontrol)", self.open_pavucontrol)
+        m.addAction("Reset all devices", self.reset_all)
         m.addAction("Restart routing engine", self.restart_engine)
         m.addSeparator()
         m.addAction("About Sluice", self.show_about)
@@ -1197,6 +1209,20 @@ class MixerWindow(QMainWindow):
         self.systemctl("restart")
 
     # ------------------------------------------------------------- menus
+
+    def reset(self, what):
+        self._flush()
+        self.send({"reset": what})
+
+    def reset_all(self):
+        if not self.snap:
+            return
+        st = self.snap["state"]
+        lay = self.snap["layout"]
+        self.reset({"strips": [s for s in lay.get("hw_strips", []) + lay.get("virtual_strips", [])
+                               if s in st["strips"]],
+                    "buses": [b for b in lay.get("hw_buses", []) + lay.get("virtual_buses", [])
+                              if b in st["buses"]]})
 
     def show_apps(self):
         self.tabs.setCurrentWidget(self.apps_panel)

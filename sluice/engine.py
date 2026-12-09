@@ -254,6 +254,15 @@ class Engine:
             inv.return_dbus_error("io.sluice.Engine.Error", str(e))
 
     def apply_patch(self, patch):
+        for kind in ("strips", "buses"):
+            for cid, cp in (patch.get(kind) or {}).items():
+                if isinstance(cp, dict):
+                    keys = {k: v for k, v in cp.items()
+                            if k in ("routes", "device", "source", "sink", "mute", "solo")}
+                    if keys:
+                        C.log(f"change {kind[:-1]} {cid}: {json.dumps(keys)}")
+        if patch.get("reset"):
+            self.reset_channels(patch["reset"])
         rules_changed = self.patch_app_rules(patch)
         rules_changed = self.patch_windows(patch) or rules_changed
         moves = patch.get("move_apps")
@@ -791,6 +800,45 @@ class Engine:
         if changed:
             self.enforced.clear()
         return changed
+
+    # ------------------------------------------------------------- reset
+
+    def reset_channels(self, req):
+        """Unstick strips/buses: close and reopen the device (like replugging
+        it) and restart Sluice's own gain stage for that channel."""
+        st = self.state
+        jobs = []   # (kind, device name, child key)
+        for sid in req.get("strips") or []:
+            s = st["strips"].get(sid)
+            if not s:
+                continue
+            if s.get("sink"):
+                jobs.append(("sink", s["sink"], f"strip.{sid}"))
+            else:
+                src = s.get("source") or self.default_node("default.audio.source")
+                jobs.append(("source", src, f"strip.{sid}"))
+        for bid in req.get("buses") or []:
+            b = st["buses"].get(bid)
+            if not b:
+                continue
+            jobs.append(("sink" if bid.startswith("A") else "source", b.get("device"), f"bus.{bid}"))
+        for kind, dev, key in jobs:
+            C.log(f"reset {key}" + (f" (device {dev})" if dev else ""))
+            if dev:
+                self.run(["pactl", f"suspend-{kind}", dev, "1"])
+            ch = self.children.get(key)
+            if ch is not None:
+                ch.stop()
+                ch.next_start = time.monotonic() + 1.0
+
+        def resume():
+            for kind, dev, _ in jobs:
+                if dev:
+                    self.run(["pactl", f"suspend-{kind}", dev, "0"])
+            self.queue_reconcile()
+            return False
+        if jobs:
+            GLib.timeout_add(1000, resume)
 
     def move_app(self, key, sink):
         """Send every playback stream of one program to the sink `sink`."""
