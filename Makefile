@@ -28,6 +28,7 @@ install: all
 	sed 's|@BINDIR@|$(BINDIR)|g; s|file://@APPDIR@/README.md|file://$(SHARE)/doc/sluice-mixer/README.md|' \
 	    data/sluice-engine.service.in > $(DESTDIR)$(PREFIX)/lib/systemd/user/sluice-engine.service
 	install -m644 README.md $(DESTDIR)$(SHARE)/doc/sluice-mixer/
+	install -Dm644 LICENSE $(DESTDIR)$(SHARE)/licenses/sluice-mixer/LICENSE
 
 clean:
 	$(MAKE) -C meter clean
