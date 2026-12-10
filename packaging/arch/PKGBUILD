@@ -13,7 +13,7 @@ optdepends=('qpwgraph: see the full audio graph'
             'pavucontrol: classic volume control')
 install=sluice-mixer.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0fd6405f07531923a99498de00d39ae8cda9c9c61e1e435e28963addb6848e15')
+sha256sums=('4e1333b3a15fd9877977cde0a0de5f2a44ed1e7719682dc845bff6f984dd451a')
 
 build() {
     cd "sluice-mixer-$pkgver"
