@@ -8,6 +8,8 @@ PartOf=pipewire.service
 ExecStart=@BINDIR@/sluice-engine
 Restart=always
 RestartSec=2
+RuntimeDirectory=sluice-engine
+RuntimeDirectoryMode=0700
 
 # Limits on what the engine and everything it starts can ask of the kernel.
 # Access to files is limited by the engine itself (sluice/sandbox.py).

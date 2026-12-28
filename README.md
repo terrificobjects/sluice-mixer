@@ -37,7 +37,8 @@ Run it again to update or to change your choices.
 - **pacman package:** download the `.pkg.tar.zst` from the same page and install it
   with `sudo pacman -U`, or run `makepkg -si` in `packaging/arch`.
 - **Other distros:** clone the repo and run `./install.sh`. It needs
-  `python-gobject`, `pyside6`, `gcc`, `pkg-config` and the PipeWire development files.
+  `python-gobject`, `pyside6`, `xdg-dbus-proxy`, `gcc`, `pkg-config` and the PipeWire
+  development files.
 
 With these, Sluice offers to set up its virtual devices the first time you open it.
 You can also run `sluice-setup`. To change how many there are:
@@ -133,8 +134,8 @@ To build your own tool, use the D-Bus API or the Python client. See the
 
 ## Security
 
-The background engine is sandboxed: it can't directly open your documents, write outside
-its own settings or connect to the internet. See [SECURITY.md](SECURITY.md) for details,
+The background engine is sandboxed: it can't open your documents, write outside its own
+settings, connect to the internet or ask other programs to do so. See [SECURITY.md](SECURITY.md) for details,
 limits and how to report a problem.
 
 ## Files

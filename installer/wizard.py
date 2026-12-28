@@ -26,6 +26,8 @@ CREDITS = [
      "https://www.freedesktop.org/wiki/Software/PulseAudio/"),
     ("Python", "Runs Sluice", "PSF-2.0", "https://www.python.org"),
     ("systemd", "Starts the routing engine at login", "LGPL-2.1+", "https://systemd.io"),
+    ("xdg-dbus-proxy", "Filters what the engine can ask other programs", "LGPL-2.1+",
+     "https://github.com/flatpak/xdg-dbus-proxy"),
     ("polkit", "Asks for your admin password", "LGPL-2.0+",
      "https://github.com/polkit-org/polkit"),
 ]

@@ -32,6 +32,8 @@ python3 -c 'import PySide6.QtWidgets' 2>/dev/null \
 for c in pw-dump pw-link pw-cli pw-loopback cc pkg-config systemctl; do
     command -v "$c" >/dev/null || die "'$c' not found"
 done
+command -v xdg-dbus-proxy >/dev/null \
+    || say "xdg-dbus-proxy not found: Sluice will work, but its sandbox will have a gap"
 
 engine_sum() {
     cat "$APPDIR"/sluice/{__init__,common,graph,api,apprules,sandbox,engine}.py "$APPDIR/bin/sluice-engine" \

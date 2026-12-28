@@ -38,7 +38,7 @@ APP_FILES = ("README.md", "LICENSE")
 COMMANDS = ("sluice", "sluice-engine", "sluice-setup", "sluice-uninstall", "sluicectl")
 
 NEEDED = ("python", "pyside6", "python-gobject", "glib2", "pipewire", "pipewire-pulse",
-          "wireplumber", "libpulse", "polkit")
+          "wireplumber", "libpulse", "polkit", "xdg-dbus-proxy")
 OLD_SOUND = ("pulseaudio", "pulseaudio-alsa", "pulseaudio-bluetooth", "pulseaudio-equalizer",
              "pulseaudio-jack", "pulseaudio-lirc", "pulseaudio-rtp", "pulseaudio-zeroconf")
 PROTECTED = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run",

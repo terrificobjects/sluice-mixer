@@ -25,7 +25,6 @@ state["legacy_unlink"]. Everything else in the graph is left alone.
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -687,8 +686,7 @@ class Engine:
             fixed.add((rid, d))
             self.mem_dirty.discard((rid, d))
             if want and want == self.enforced.get(nid) and devices.get(nid) == {want}:
-                self.run(["pactl", "--", "move-sink-input" if d == "out" else "move-source-output",
-                          str(self.graph.props(nid).get("object.serial")), want])
+                self.move_stream(nid, want)
             elif not want and nid not in self.overridden:
                 self.run(["pw-metadata", str(nid), "target.object", "-1"])
         for nid, (rid, name, d, want, override) in targets.items():
@@ -714,15 +712,9 @@ class Engine:
             if self.enforced.get(nid) == want:
                 continue   # moved once already; it is on its way (or the user moved it)
             self.enforced[nid] = want
-            p = self.graph.props(nid)
-            serial = p.get("object.serial")
             C.log(f"app rule: {name} {'output' if d == 'out' else 'input'} "
                   f"(stream {nid}) -> {want}")
-            if shutil.which("pactl") and serial is not None:
-                self.run(["pactl", "--", "move-sink-input" if d == "out" else "move-source-output",
-                          str(serial), want])
-            else:
-                self.run(["pw-metadata", str(nid), "target.object", want, "Spa:String"])
+            self.move_stream(nid, want)
         self.enforced = {k: v for k, v in self.enforced.items() if k in live}
         self.overridden &= live
         self.first_seen = {k: v for k, v in self.first_seen.items() if k in live}
@@ -852,7 +844,7 @@ class Engine:
         for kind, dev, key in jobs:
             C.log(f"reset {key}" + (f" (device {dev})" if dev else ""))
             if dev:
-                self.run(["pactl", "--", f"suspend-{kind}", dev, "1"])
+                self.suspend(dev, True)
             ch = self.children.get(key)
             if ch is not None:
                 ch.stop()
@@ -861,11 +853,25 @@ class Engine:
         def resume():
             for kind, dev, _ in jobs:
                 if dev:
-                    self.run(["pactl", "--", f"suspend-{kind}", dev, "0"])
+                    self.suspend(dev, False)
             self.queue_reconcile()
             return False
         if jobs:
             GLib.timeout_add(1000, resume)
+
+    def move_stream(self, nid, device):
+        """What pactl does too: set the stream's target in the "default"
+        metadata. WirePlumber moves it and remembers it per program. Not with
+        pactl itself: a sandboxed program must not reach the PulseAudio
+        server, which can create files and open network ports for it."""
+        serial = self.graph.props(self.graph.node_id(device)).get("object.serial")
+        if serial is not None:
+            self.run(["pw-metadata", str(nid), "target.object", str(serial), "Spa:Id"])
+
+    def suspend(self, device, on):
+        nid = self.graph.node_id(device)
+        if nid is not None:
+            self.run(["pw-cli", "send-command", str(nid), "Suspend" if on else "Start", "{}"])
 
     def move_app(self, key, sink):
         """Send every playback stream of one program to the sink `sink`."""
@@ -881,12 +887,7 @@ class Engine:
             return
         C.log(f"moving {app['name']} ({len(app['streams'])} stream(s)) to {sink}")
         for s in app["streams"]:
-            if shutil.which("pactl") and s["serial"] is not None:
-                # pipewire-pulse sets the stream's target in the "default"
-                # metadata; WirePlumber moves it and remembers it per program
-                self.run(["pactl", "--", "move-sink-input", str(s["serial"]), sink])
-            else:
-                self.run(["pw-metadata", str(s["id"]), "target.object", sink, "Spa:String"])
+            self.move_stream(s["id"], sink)
 
     def strip_source_ports(self, sid):
         g = self.graph

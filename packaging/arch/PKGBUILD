@@ -1,13 +1,13 @@
 # Maintainer: terrificobjects
 pkgname=sluice-mixer
-pkgver=2.3.2
+pkgver=2.3.3
 pkgrel=1
 pkgdesc="Strip-and-bus audio mixer for PipeWire and KDE Plasma"
 arch=('x86_64' 'aarch64')
 url="https://github.com/terrificobjects/sluice-mixer"
 license=('GPL-3.0-or-later')
 depends=('python' 'pyside6' 'python-gobject' 'glib2' 'pipewire' 'pipewire-pulse'
-         'wireplumber' 'libpulse' 'systemd')
+         'wireplumber' 'libpulse' 'systemd' 'xdg-dbus-proxy')
 makedepends=('gcc' 'make' 'pkgconf')
 optdepends=('qpwgraph: see the full audio graph'
             'pavucontrol: classic volume control'
