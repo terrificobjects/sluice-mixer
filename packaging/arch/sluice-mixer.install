@@ -9,7 +9,8 @@ post_install() {
 }
 
 post_upgrade() {
-    echo "  Restart the routing engine to use the new version:"
+    echo "  To use the new version, quit Sluice from its menu and open it again,"
+    echo "  then restart the routing engine (sound drops for a moment):"
     echo "      systemctl --user restart sluice-engine"
 }
 
