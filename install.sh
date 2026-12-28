@@ -4,7 +4,7 @@
 #   ./install.sh --no-restart  update files but leave a running engine alone
 #   ./install.sh --yes         don't ask during setup (accept every step)
 # Needs: python-gobject, pyside6, gcc, pipewire (all from pacman).
-# On Arch the package (packaging/arch/PKGBUILD) is the easier route.
+# On Arch and CachyOS the graphical installer is the easier route.
 set -euo pipefail
 NO_RESTART=0
 SETUP_ARGS=()
@@ -46,16 +46,19 @@ OLD_SUM="$(engine_sum)"
 mkdir -p "$APPDIR"/{sluice,bin,meter,data} "$BINDIR" "$UNITDIR" "$APPS" "$AUTOSTART" \
          "$ICONROOT/scalable/apps"
 cp "$SRC"/sluice/*.py "$APPDIR/sluice/"
-cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup "$APPDIR/bin/"
+cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup \
+   "$SRC"/bin/sluice-uninstall "$APPDIR/bin/"
 # replace, not overwrite: an open window is still running the old one
 cp --remove-destination "$SRC/meter/sluice-meter" "$APPDIR/meter/"
 cp -r "$SRC/data/icons" "$APPDIR/data/"
-cp "$SRC/data/10-sluice-virtual-devices.conf" "$APPDIR/data/"
+rm -f "$APPDIR/data/10-sluice-virtual-devices.conf"   # generated since 2.3
 cp "$SRC/README.md" "$APPDIR/" 2>/dev/null || true
 cp "$SRC/data/icons/hicolor/scalable/apps/io.sluice.Mixer.svg" "$ICONROOT/scalable/apps/"
 ln -sf "$APPDIR/bin/sluice" "$BINDIR/sluice"
 ln -sf "$APPDIR/bin/sluice-engine" "$BINDIR/sluice-engine"
 ln -sf "$APPDIR/bin/sluice-setup" "$BINDIR/sluice-setup"
+ln -sf "$APPDIR/bin/sluice-uninstall" "$BINDIR/sluice-uninstall"
+echo "Sluice app folder" > "$APPDIR/.sluice-app"
 sed "s|@BINDIR@|$BINDIR|g; s|@APPDIR@|$APPDIR|g" "$SRC/data/sluice-engine.service.in" \
     > "$UNITDIR/sluice-engine.service"
 sed "s|@BINDIR@|$BINDIR|g" "$SRC/data/io.sluice.Mixer.desktop.in" > "$APPS/io.sluice.Mixer.desktop"

@@ -1,0 +1,58 @@
+#!/bin/bash
+# Remove Sluice for this user: virtual devices, engine, tray entry, app files.
+#   sluice-uninstall            asks first
+#   sluice-uninstall --yes      doesn't ask
+#   sluice-uninstall --purge    also deletes your mixer settings
+main() {
+    set -euo pipefail
+    local app yes=0 purge=0 a f d
+    app="$(dirname "$(dirname "$(readlink -f "$0")")")"
+    for a in "$@"; do
+        case "$a" in
+            --yes) yes=1 ;;
+            --purge) purge=1 ;;
+            *) echo "Use: sluice-uninstall [--yes] [--purge]"; exit 2 ;;
+        esac
+    done
+    if [ ! -f "$app/.sluice-app" ] || [ -e "$app/.git" ]; then
+        echo "$app is not an installed copy of Sluice." >&2
+        exit 1
+    fi
+    if [ $yes = 0 ]; then
+        echo "This removes Sluice from $app, and its virtual devices."
+        echo "Your sound drops for a few seconds."
+        read -r -p "Continue? [y/N] " a || a=n
+        case "$a" in y|Y|yes) ;; *) echo "Nothing was changed."; exit 0 ;; esac
+    fi
+    pkill -u "$(id -u)" -f 'python3 -m sluice\.qt_gui' || true
+    "$app/bin/sluice-setup" --undo --yes || true
+    for f in sluice sluice-engine sluice-setup sluice-uninstall; do
+        case "$(readlink -f "$HOME/.local/bin/$f" 2>/dev/null)" in
+            "$app"/*) rm -f "$HOME/.local/bin/$f" ;;
+        esac
+    done
+    rm -f "$HOME/.config/systemd/user/sluice-engine.service" \
+          "$HOME/.local/share/applications/io.sluice.Mixer.desktop" \
+          "$HOME/.local/share/icons/hicolor/scalable/apps/io.sluice.Mixer.svg"
+    systemctl --user daemon-reload || true
+    [ $purge = 0 ] || rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/sluice"
+    # only what Sluice put there, in case the folder holds something else too
+    local own=()
+    for d in sluice bin meter data README.md LICENSE .sluice-app; do own+=("$app/$d"); done
+    if [ -w "$app" ]; then
+        rm -rf "${own[@]}"
+        rmdir "$app" 2>/dev/null || true
+    else
+        pkexec /bin/sh -c 'd=$1; shift; rm -rf "$@"; rmdir "$d" 2>/dev/null || true' \
+            sh "$app" "${own[@]}" || true
+    fi
+    if [ -e "$app/.sluice-app" ]; then
+        echo "Sluice is switched off, but its files in $app could not be deleted." >&2
+        echo "Try again with: $app/bin/sluice-uninstall" >&2
+        exit 1
+    fi
+    echo "Sluice was removed."
+    [ $purge = 1 ] || echo "Your mixer settings are still in ~/.config/sluice."
+}
+main "$@"
+exit

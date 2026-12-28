@@ -12,7 +12,7 @@ all:
 
 install: all
 	install -d $(DESTDIR)$(LIBDIR)/sluice $(DESTDIR)$(LIBDIR)/bin $(DESTDIR)$(LIBDIR)/meter \
-	           $(DESTDIR)$(BINDIR) $(DESTDIR)$(SHARE)/sluice $(DESTDIR)$(SHARE)/applications \
+	           $(DESTDIR)$(BINDIR) $(DESTDIR)$(SHARE)/applications \
 	           $(DESTDIR)$(SHARE)/icons/hicolor/scalable/apps \
 	           $(DESTDIR)$(PREFIX)/lib/systemd/user $(DESTDIR)$(SHARE)/doc/sluice-mixer
 	install -m644 sluice/*.py $(DESTDIR)$(LIBDIR)/sluice/
@@ -20,7 +20,6 @@ install: all
 	install -m755 meter/sluice-meter $(DESTDIR)$(LIBDIR)/meter/
 	for b in sluice sluice-engine sluice-setup; do \
 	    ln -sf ../lib/sluice/bin/$$b $(DESTDIR)$(BINDIR)/$$b; done
-	install -m644 data/10-sluice-virtual-devices.conf $(DESTDIR)$(SHARE)/sluice/
 	sed 's|@BINDIR@|$(BINDIR)|g' data/io.sluice.Mixer.desktop.in \
 	    > $(DESTDIR)$(SHARE)/applications/io.sluice.Mixer.desktop
 	install -m644 data/icons/hicolor/scalable/apps/io.sluice.Mixer.svg \

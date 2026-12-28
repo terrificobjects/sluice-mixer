@@ -12,15 +12,20 @@ meters.
 
 ## Install
 
-**Arch Linux:** download the `.pkg.tar.zst` from the
+**CachyOS and Arch Linux:** download `sluice-installer.run` from the
 [latest release](https://github.com/terrificobjects/sluice-mixer/releases/latest),
 then in that folder:
 
 ```bash
-sudo pacman -U sluice-mixer-*.pkg.tar.zst
+bash sluice-installer.run
 ```
 
-Or build it yourself:
+It asks where to put Sluice, how many virtual inputs and outputs you want and how
+to set up your audio, then shows your setup before it changes anything. Run it
+again to update or to change your choices.
+
+**As a pacman package:** use the `.pkg.tar.zst` from the same page with
+`sudo pacman -U`, or build it yourself:
 
 ```bash
 git clone https://github.com/terrificobjects/sluice-mixer.git
@@ -32,7 +37,7 @@ makepkg -si
 user only and needs `python-gobject`, `pyside6`, `gcc`, `pkg-config` and the
 PipeWire development files.
 
-### First run
+### First run without the installer
 
 Open **Sluice** from the app menu. It asks before each step, and none of them
 need admin rights:
@@ -44,7 +49,8 @@ need admin rights:
 | Tray icon | Starts at login |
 | Default output | Sends app sound to Virtual A1 |
 
-In a terminal, use `sluice-setup` instead (`--yes`, `--status` or `--undo`).
+In a terminal, use `sluice-setup` instead (`--yes`, `--status` or `--undo`). To
+change the number of virtual devices: `sluice-setup --inputs 4 --outputs 2`.
 
 ## Use
 
@@ -90,8 +96,14 @@ password.
 ## Uninstall
 
 ```bash
+sluice-uninstall
+```
+
+If you installed the pacman package, use this instead:
+
+```bash
 sluice-setup --undo            # removes the devices, engine and tray icon
-sudo pacman -R sluice-mixer    # or ./uninstall.sh if you used install.sh
+sudo pacman -R sluice-mixer
 ```
 
 ## License

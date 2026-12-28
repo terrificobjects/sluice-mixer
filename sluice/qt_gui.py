@@ -1180,8 +1180,9 @@ class LayoutDialog(QDialog):
         super().__init__(win)
         self.setWindowTitle("Sluice settings")
         form = QFormLayout(self)
-        note = QLabel("Virtual inputs (A1–A3) and B buses follow the virtual "
-                      "devices PipeWire has, so they are not counted here.")
+        note = QLabel("Virtual inputs and B buses follow the virtual devices "
+                      "PipeWire has. Change those by running the installer again, "
+                      "or with <tt>sluice-setup --inputs 4 --outputs 2</tt>.")
         note.setWordWrap(True)
         form.addRow(note)
         hw = QSpinBox()

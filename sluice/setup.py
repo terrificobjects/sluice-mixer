@@ -6,12 +6,15 @@ your user.
 
     sluice-setup            ask about each step
     sluice-setup --yes      do every step without asking
+    sluice-setup --inputs 4 --outputs 2
+                            change how many virtual devices there are
     sluice-setup --status   show what is set up
     sluice-setup --undo     remove the virtual devices, engine and tray entry
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,15 +30,65 @@ AUTOSTART = os.path.join(CONFIG, "autostart", "io.sluice.Mixer-tray.desktop")
 MARKER = os.path.join(CONFIG, "sluice", "setup.json")
 SERVICE = "sluice-engine.service"
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIRS = [os.path.join(HERE, "..", "data"), "/usr/share/sluice"]
+MAX_VIRTUAL = 8        # of each kind
+DEFAULT_VIRTUAL = 3
+
+CONF_HEAD = """\
+# Sluice virtual devices (written by Sluice's setup)
+#
+#   Virtual A1, A2...  apps play into these. Sluice sends each one to your real
+#                      outputs (A buses) and/or the virtual mics (B buses).
+#   Virtual B1, B2...  microphones that Discord, OBS, games... can record from.
+#
+# Nothing is linked here: the Sluice engine (sluice-engine.service) does all
+# the wiring. Change the number of devices with:
+#   sluice-setup --inputs 4 --outputs 2
+# Remove them with: sluice-setup --undo
+
+context.objects = [
+"""
 
 
-def data_file(name):
-    for d in DATA_DIRS:
-        p = os.path.join(d, name)
-        if os.path.exists(p):
-            return os.path.normpath(p)
-    raise FileNotFoundError(name)
+def input_names(n):
+    return [f"virtual_input_{i}" for i in range(1, n + 1)]
+
+
+def output_names(n):
+    return [f"virtual_out_b{i}" for i in range(1, n + 1)]
+
+
+def devices_conf(inputs, outputs):
+    """The PipeWire config that creates the virtual devices."""
+    out = [CONF_HEAD]
+    for i, name in enumerate(input_names(inputs), 1):
+        out.append(f"""\
+    {{ factory = adapter args = {{
+        factory.name = support.null-audio-sink
+        node.name = "{name}"   node.description = "Virtual A{i}"
+        media.class = "Audio/Sink"      audio.position = "FL,FR"
+        monitor.channel-volumes = true  monitor.passthrough = true }} }}
+""")
+    for i, name in enumerate(output_names(outputs), 1):
+        out.append(f"""\
+    {{ factory = adapter args = {{
+        factory.name = support.null-audio-sink
+        node.name = "{name}"    node.description = "Virtual B{i}"
+        media.class = "Audio/Source/Virtual" audio.position = "FL,FR"
+        monitor.passthrough = true }} }}
+""")
+    out.append("]\n")
+    return "".join(out)
+
+
+def configured_counts():
+    """(inputs, outputs) in the config file, or None if there isn't one."""
+    try:
+        with open(DEVICES_CONF) as f:
+            text = re.sub(r"(?m)^\s*#.*$", "", f.read())
+    except OSError:
+        return None
+    return (len(set(re.findall(r'"(virtual_input_\d+)"', text))),
+            len(set(re.findall(r'"(virtual_out_b\d+)"', text))))
 
 
 def run(argv, check=False):
@@ -57,8 +110,12 @@ def sink_names():
 
 
 def sluice_command():
-    exe = shutil.which("sluice")
-    return exe or "/usr/bin/sluice"
+    """The launcher that belongs to this copy of Sluice."""
+    here = os.path.normpath(os.path.join(HERE, "..", "bin", "sluice"))
+    for exe in (os.path.join(HOME, ".local", "bin", "sluice"), shutil.which("sluice")):
+        if exe and os.path.realpath(exe) == os.path.realpath(here):
+            return exe
+    return here
 
 
 # ------------------------------------------------------------------- steps
@@ -67,14 +124,19 @@ def devices_done():
     return os.path.exists(DEVICES_CONF)
 
 
-def devices_apply():
+def devices_apply(inputs=DEFAULT_VIRTUAL, outputs=DEFAULT_VIRTUAL):
+    if not (1 <= inputs <= MAX_VIRTUAL and 1 <= outputs <= MAX_VIRTUAL):
+        raise ValueError(f"choose between 1 and {MAX_VIRTUAL} of each virtual device")
     os.makedirs(os.path.dirname(DEVICES_CONF), exist_ok=True)
-    shutil.copyfile(data_file("10-sluice-virtual-devices.conf"), DEVICES_CONF)
+    tmp = DEVICES_CONF + ".new"
+    with open(tmp, "w") as f:
+        f.write(devices_conf(inputs, outputs))
+    os.replace(tmp, DEVICES_CONF)
     # PipeWire reads its config at start; this is a ~2 second silence
     run(["systemctl", "--user", "restart", "pipewire", "pipewire-pulse", "wireplumber"],
         check=True)
     for _ in range(40):
-        if "virtual_input_1" in sink_names():
+        if set(input_names(inputs)) <= set(sink_names()):
             return
         time.sleep(0.25)
     raise RuntimeError("PipeWire restarted but the virtual devices did not appear")
@@ -131,7 +193,7 @@ def default_apply():
 
 STEPS = [
     dict(id="devices", title="Create the virtual devices",
-         detail="Adds Virtual A1–A3 (outputs apps can play into) and Virtual B1–B3 "
+         detail="Adds Virtual A1–A3 (apps play into these) and Virtual B1–B3 "
                 "(microphones apps can record from). Writes one PipeWire config file "
                 "in your home folder and restarts the audio system: about 2 seconds "
                 "of silence.",
@@ -199,8 +261,27 @@ def ask(question, default=True):
             return False
 
 
+def count_args(argv):
+    """The numbers given with --inputs / --outputs; None for each one not given."""
+    out = []
+    for flag in ("--inputs", "--outputs"):
+        n = None
+        if flag in argv:
+            value = argv[argv.index(flag) + 1:][:1]
+            if not value or not value[0].isdigit() or not 1 <= int(value[0]) <= MAX_VIRTUAL:
+                raise ValueError(f"{flag} needs a number from 1 to {MAX_VIRTUAL}")
+            n = int(value[0])
+        out.append(n)
+    return out
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    try:
+        want = count_args(argv)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     for c in ("pactl", "systemctl", "pw-loopback"):
         if not shutil.which(c):
             print(f"Sluice needs '{c}'. On Arch: sudo pacman -S pipewire pipewire-pulse "
@@ -217,6 +298,23 @@ def main(argv=None):
                 print(f"  undone: {s['title']}")
         if os.path.exists(MARKER):
             os.remove(MARKER)
+        return 0
+
+    if any(want):
+        now = configured_counts()
+        base = now or (DEFAULT_VIRTUAL, DEFAULT_VIRTUAL)
+        new = (want[0] or base[0], want[1] or base[1])
+        if new == now:
+            print(f"Nothing to change (virtual inputs: {new[0]}, outputs: {new[1]}).")
+            return 0
+        print(f"Setting up virtual devices (inputs: {new[0]}, outputs: {new[1]}). "
+              "Your sound stops for a few seconds…")
+        try:
+            devices_apply(*new)
+        except RuntimeError as e:
+            print(f"  failed: {e}", file=sys.stderr)
+            return 1
+        print("Done.")
         return 0
 
     print(f"Sluice {__version__} setup for {os.environ.get('USER', 'you')}")
