@@ -34,6 +34,9 @@ to set up your audio. Before anything changes, it shows you the result:
 
 Run it again to update or to change your choices.
 
+**Quick Access and the desktop widgets are in the beta.** Get its installer from
+[2.9.9-beta1](https://github.com/terrificobjects/sluice-mixer/releases/tag/v2.9.9-beta1).
+
 ### Other ways to install
 
 - **pacman package:** download the `.pkg.tar.zst` from the same page and install it
