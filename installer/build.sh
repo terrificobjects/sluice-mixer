@@ -8,11 +8,12 @@ out="$(mkdir -p "${1:-$src/dist}" && cd "${1:-$src/dist}" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf -- "${work:?}"' EXIT
 root="$work/root"
-mkdir -p "$work/crt" "$root"/{sluice,bin,meter,data,installer}
+mkdir -p "$work/crt" "$root"/{sluice,bin,meter,data,plasma,installer}
 
 cp "$src"/sluice/*.py "$root/sluice/"
 cp "$src"/bin/* "$root/bin/"
 cp -r "$src/data/." "$root/data/"
+cp -r "$src/plasma/." "$root/plasma/"
 cp "$src/README.md" "$src/LICENSE" "$root/"
 cp "$src"/installer/{backend,wizard}.py "$root/installer/"
 echo "Sluice app folder" > "$root/.sluice-app"

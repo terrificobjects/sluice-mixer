@@ -53,6 +53,9 @@ cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup \
 # replace, not overwrite: an open window is still running the old one
 cp --remove-destination "$SRC/meter/sluice-meter" "$APPDIR/meter/"
 cp -r "$SRC/data/icons" "$APPDIR/data/"
+rm -rf "${APPDIR:?}/plasma"; cp -r "$SRC/plasma" "$APPDIR/"
+PYTHONPATH="$APPDIR" python3 -P -m sluice.widgets install \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/plasma/plasmoids"
 rm -f "$APPDIR/data/10-sluice-virtual-devices.conf"   # generated since 2.3
 cp "$SRC/README.md" "$APPDIR/" 2>/dev/null || true
 cp "$SRC/data/icons/hicolor/scalable/apps/io.sluice.Mixer.svg" "$ICONROOT/scalable/apps/"

@@ -8,7 +8,8 @@ use the same D-Bus interface:
 - [D-Bus](#d-bus), from any language
 
 The routing engine answers, so the Sluice window doesn't have to be open. Only
-programs running as your user can connect; nothing is opened to the network.
+programs running as your user can connect; nothing is opened to the network. The desktop
+widgets use this API too; see `plasma/widget/ui/Mixer.qml` for a QML example.
 
 **Stability:** this is version 1. New things may be added to it, so ignore fields you
 don't know. Anything that would break existing programs goes into a new interface,

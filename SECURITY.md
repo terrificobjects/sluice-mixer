@@ -13,6 +13,8 @@ Please report security problems privately: open the
 | Routing engine, in the background | You | Reads system files and a few of its own folders. Writes only `~/.config/sluice`. Connects only to PipeWire and a filtered message bus. No internet. Limited system calls, 1 GB of memory |
 | Level meter | You | Reads system files and talks to PipeWire. Writes nothing. Connects only to PipeWire |
 | Mixer window and `sluicectl` | You | Not sandboxed: the window has to open other apps and ask for your admin password. Neither uses the internet |
+| Quick Access | You, as part of the mixer window | Loads only its own files. Asks Plasma where the tray is |
+| Desktop widgets | You, inside Plasma | Not sandboxed, like every Plasma widget. They only use the public [API](docs/API.md), so they can't add apps, reset devices or start programs |
 | Installer | You; admin rights only for the steps it lists | Shows every change before it makes it |
 | Reset USB | Admin, after your password | Restarts one USB controller. Refuses if a drive on it is in use |
 
@@ -33,6 +35,8 @@ Sluice runs entirely outside the kernel. It has no kernel module or driver.
   took it over could still listen to and change your audio.
 - **Other programs you run can control Sluice** through its [API](docs/API.md), just as
   they can change your volume. Other users and the network can't.
+- **Names from other programs are shown as plain text** in Quick Access and the widgets,
+  so an app can't put links or pictures in them.
 - **Reset USB only runs a file that nobody but root can change.** If Sluice is in your
   home folder, the installer puts that file in `/usr/local/lib/sluice` when you tick
   *Allow Reset USB*. If you used `install.sh`, add it yourself:

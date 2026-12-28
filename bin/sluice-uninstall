@@ -26,6 +26,8 @@ main() {
     fi
     pkill -u "$(id -u)" -f 'python3 (-P )?-m sluice\.qt_gui' || true
     "$app/bin/sluice-setup" --undo --yes || true
+    PYTHONPATH="$app" /usr/bin/python3 -P -m sluice.widgets remove \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/plasma/plasmoids" || true
     for f in sluice sluice-engine sluice-setup sluice-uninstall sluicectl; do
         case "$(readlink -f "$HOME/.local/bin/$f" 2>/dev/null)" in
             "$app"/*) rm -f "$HOME/.local/bin/$f" ;;
@@ -38,7 +40,7 @@ main() {
     [ $purge = 0 ] || rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/sluice"
     # only what Sluice put there, in case the folder holds something else too
     local own=()
-    for d in sluice bin meter data README.md LICENSE .sluice-app; do own+=("$app/$d"); done
+    for d in sluice bin meter data plasma README.md LICENSE .sluice-app; do own+=("$app/$d"); done
     local helper=/usr/local/lib/sluice
     if [ -w "$app" ]; then
         rm -rf "${own[@]}"

@@ -250,6 +250,9 @@ class Audio(Page):
         self.default = QCheckBox("Send app sound to Virtual A1 by default")
         self.default.setChecked(p.make_default)
         self.add(self.tray, self.default)
+        self.widgets = QCheckBox("Add the desktop widgets to Plasma")
+        self.widgets.setChecked(p.widgets)
+        self.add(self.widgets)
         self.usb = QCheckBox("Allow Reset USB, for USB audio that stops responding "
                              "(needs your admin password)")
         self.usb.setChecked(p.usb_reset)
@@ -278,6 +281,7 @@ class Audio(Page):
         p.alsa = self.alsa.isChecked()
         p.jack = self.jack.isChecked()
         p.tray, p.make_default = self.tray.isChecked(), self.default.isChecked()
+        p.widgets = self.widgets.isChecked()
         p.usb_reset = self.usb.isChecked()
         for pkg, box in self.tools.items():
             setattr(p, pkg, box.isChecked())

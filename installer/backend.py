@@ -23,6 +23,7 @@ from sluice import __version__  # noqa: E402
 from sluice import common as C  # noqa: E402
 from sluice import setup as S  # noqa: E402
 from sluice import usbreset as USB  # noqa: E402
+from sluice import widgets as W  # noqa: E402
 
 HOME = os.path.expanduser("~")
 DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
@@ -33,7 +34,7 @@ ICON_REL = "icons/hicolor/scalable/apps/io.sluice.Mixer.svg"
 DEFAULT_DIR = os.path.join(DATA, "sluice-mixer")
 SYSTEM_DIR = "/opt/sluice-mixer"
 MARKER = ".sluice-app"
-APP_DIRS = ("sluice", "bin", "meter", "data")
+APP_DIRS = ("sluice", "bin", "meter", "data", "plasma")
 APP_FILES = ("README.md", "LICENSE")
 COMMANDS = ("sluice", "sluice-engine", "sluice-setup", "sluice-uninstall", "sluicectl")
 
@@ -64,7 +65,7 @@ if [ -n "$dest" ]; then
         echo "$dest is not empty" >&2; exit 1
     fi
     mkdir -p "$dest"
-    for f in sluice bin meter data README.md LICENSE .sluice-app; do
+    for f in sluice bin meter data plasma README.md LICENSE .sluice-app; do
         rm -rf "${dest:?}/${f:?}"
         cp -r --no-preserve=ownership "$src/$f" "$dest/$f"
     done
@@ -190,6 +191,7 @@ class Plan:
     make_default: bool = True
     qpwgraph: bool = False
     pavucontrol: bool = False
+    widgets: bool = True         # the Plasma desktop widgets
     usb_reset: bool = False      # needs a helper that only root can change
 
     def __post_init__(self):
@@ -200,6 +202,8 @@ class Plan:
         if f.app_dir and f.state:    # an update keeps what was chosen before
             self.tray = os.path.exists(S.AUTOSTART)
             self.make_default = f.default_output == "virtual_input_1"
+            self.widgets = (not os.path.isdir(os.path.join(f.app_dir, "plasma"))   # before 2.9.9
+                            or W.installed(W.user_folder()))
         if f.counts:
             self.inputs = min(max(f.counts[0], 1), S.MAX_VIRTUAL)
             self.outputs = min(max(f.counts[1], 1), S.MAX_VIRTUAL)
@@ -384,6 +388,8 @@ def describe(plan):
         out.append(("Reset USB", f"Adds {USB.HELPER} (needs your admin password)"))
     if not plan.fresh:
         out.append(("Your routing", "Kept as it is"))
+    if plan.widgets:
+        out.append(("Desktop widgets", "Added to Plasma's widget list, for you only"))
     out.append(("At login", "Routing engine" + (" and tray icon" if plan.tray else "")))
     if plan.make_default:
         out.append(("Default output", "Virtual A1"))
@@ -467,6 +473,7 @@ def do_launchers(plan, log):
         os.symlink(os.path.join(plan.folder, "bin", c), link)
     write_file(UNIT, template("sluice-engine.service.in", plan.folder))
     write_file(DESKTOP, template("io.sluice.Mixer.desktop.in", plan.folder))
+    (W.install if plan.widgets else W.remove)(W.user_folder())
     icon = os.path.join(DATA, ICON_REL)
     os.makedirs(os.path.dirname(icon), exist_ok=True)
     shutil.copyfile(os.path.join(PAYLOAD, "data", ICON_REL), icon)

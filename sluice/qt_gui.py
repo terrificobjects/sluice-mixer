@@ -37,6 +37,8 @@ from . import apprules as AR
 from . import setup as SETUP
 from . import common as C
 from . import usbreset as USB
+from .flyout import Flyout
+from .trayicon import TrayIcon
 from .meters import MeterHelper
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,7 +132,7 @@ QToolTip {{ background: {tooltip}; color: {text}; border: 1px solid {section_bor
 
 
 def set_tone(w, tone=None, small=None, bold=None):
-    """Colour a label by role so it follows light/dark mode."""
+    """Color a label by role so it follows light/dark mode."""
     if tone is not None:
         w.setProperty("tone", tone)
     if small is not None:
@@ -1466,6 +1468,7 @@ class MixerWindow(QMainWindow):
     # ------------------------------------------------------------ meters
 
     def on_levels(self, levels):
+        self.app.tray.on_levels(levels)
         for sid, w in self.strips.items():
             w.fader.meter.set_peaks(levels.get(f"strip.{sid}.L", 0.0),
                                     levels.get(f"strip.{sid}.R", 0.0))
@@ -1638,14 +1641,25 @@ class MixerWindow(QMainWindow):
 # ====================================================================== tray
 
 class Tray(QSystemTrayIcon):
-    """Quick access from the Plasma system tray."""
+    """Quick access from the Plasma system tray: a graphical panel, or a plain
+    menu where the panel can't be shown."""
 
     def __init__(self, app):
         super().__init__(app_icon())
         self.app = app
         self.setToolTip("Sluice mixer")
         self.menu = QMenu()
-        self.setContextMenu(self.menu)
+        win = app.win
+        self.commands = {"open": app.show_window, "start": win.start_engine, "add": app.add_app,
+                         "usb": win.show_usb_reset, "restart": win.restart_engine,
+                         "quit": app.quit_app}
+        self.flyout = Flyout.create(app, device_choices, icon_from, self.commands)
+        self.icon = None
+        if self.flyout is None:
+            self.setContextMenu(self.menu)
+        else:
+            self.icon = TrayIcon(app.toggle_window, self.flyout.toggle)
+        self.set_dark(app.dark)
         self.activated.connect(self._on_activated)
         # One handler for the whole menu, submenus included. The menu is rebuilt
         # often, and a callback per item would stay in memory every time.
@@ -1659,14 +1673,34 @@ class Tray(QSystemTrayIcon):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.app.toggle_window()
 
+    def show(self):
+        (self.icon or super()).show()
+
+    def hide(self):
+        (self.icon or super()).hide()
+
+    def set_dark(self, dark):
+        if self.flyout is not None:
+            self.flyout.backend.set_dark(dark)
+
+    def on_levels(self, levels):
+        if self.flyout is not None and self.flyout.visible():
+            self.flyout.backend.update_levels(levels)
+
     def set_engine_up(self, up):
-        if up != self.engine_up:
+        if self.flyout is not None:
+            self.flyout.backend.set_running(up)
+        elif up != self.engine_up:
             self.engine_up = up
             self._rebuild()
 
     def update_from(self, snap):
         self.snap = snap
         self.engine_up = True
+        if self.flyout is not None:
+            self.flyout.backend.update(snap)
+            self.flyout.backend.set_running(True)
+            return
         st, lay = snap["state"], snap["layout"]
         sig = json.dumps([lay, st.get("app_rules"), snap.get("app_status"),
                           [(r, [(w["id"], w["device"], w["active"]) for w in ws])
@@ -1686,9 +1720,7 @@ class Tray(QSystemTrayIcon):
             on, off = rest
             self.app.win.send(on if act.isChecked() else off)
         else:
-            {"open": self.app.show_window, "start": self.app.win.start_engine,
-             "add": self.app.add_app, "usb": self.app.win.show_usb_reset,
-             "restart": self.app.win.restart_engine, "quit": self.app.quit_app}[kind]()
+            self.commands[kind]()
 
     @staticmethod
     def _command(menu, text, what, icon=None):
@@ -1788,20 +1820,23 @@ class SluiceApp(QApplication):
         self.setDesktopFileName(C.APP_ID)
         self.setQuitOnLastWindowClosed(False)
         self.setStyle("Fusion")
+        self.tray = None
         self.apply_theme()
         self.styleHints().colorSchemeChanged.connect(lambda *_: self.apply_theme())
-        self.tray = None
         self.win = MixerWindow(self)
         self.tray = Tray(self)
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
 
     def apply_theme(self):
-        """Follow the system's light/dark setting (Plasma's colour scheme)."""
+        """Follow the system's light/dark setting (Plasma's color scheme)."""
         dark = self.styleHints().colorScheme() != Qt.ColorScheme.Light
         forced = os.environ.get("SLUICE_THEME")   # testing aid: "light" or "dark"
         if forced in THEMES:
             dark = forced == "dark"
+        self.dark = dark
+        if self.tray is not None:
+            self.tray.set_dark(dark)
         T.clear()
         T.update(THEMES["dark" if dark else "light"])
         pal = QPalette()

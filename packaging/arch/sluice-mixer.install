@@ -12,6 +12,7 @@ post_upgrade() {
     echo "  To use the new version, quit Sluice from its menu and open it again,"
     echo "  then restart the routing engine (sound drops for a moment):"
     echo "      systemctl --user restart sluice-engine"
+    echo "  Desktop widgets load the new version after you log out and in."
 }
 
 pre_remove() {
