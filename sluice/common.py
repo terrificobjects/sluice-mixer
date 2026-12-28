@@ -11,6 +11,9 @@ APP_ID = "io.sluice.Mixer"
 ENGINE_BUS_NAME = "io.sluice.Engine"
 ENGINE_OBJECT_PATH = "/io/sluice/Engine"
 ENGINE_INTERFACE = "io.sluice.Engine1"
+# The public API, on the engine's bus name (see api.py and docs/API.md)
+API_OBJECT_PATH = "/io/sluice/Api"
+API_INTERFACE = "io.sluice.Api1"
 ENGINE_UNIT = "sluice-engine.service"
 
 # PipeWire node names Sluice owns. Everything starting with this prefix is

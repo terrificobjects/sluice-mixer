@@ -1,18 +1,22 @@
 # Sluice
 
-A strip-and-bus audio mixer for **PipeWire** on **KDE Plasma**, in the style of
-Voicemeeter. Send any app or mic to any output, with faders, mute/solo and live
-meters.
+An audio mixer for **PipeWire** on **KDE Plasma**. Send any app or microphone to
+any output, each with its own fader, mute and level meter.
 
-```
- app ──▶ Virtual A1/A2/A3 ──▶ [strip] ──A1──▶ [bus A1] ──▶ headphones
-                                     ──A2──▶ [bus A2] ──▶ speakers
- mic ──▶ [hardware strip] ──────────B1──▶ [bus B1] ──▶ Virtual B1 ──▶ Discord / OBS
-```
+![The Sluice mixer: inputs on the left, outputs on the right](docs/images/mixer.png)
+
+- [Install](#install)
+- [General use](#general-use)
+- [Fix audio problems](#fix-audio-problems)
+- [Control Sluice from other programs](#control-sluice-from-other-programs)
+- [Files](#files)
+- [Uninstall](#uninstall)
 
 ## Install
 
-**CachyOS and Arch Linux:** download `sluice-installer.run` from the
+### CachyOS and Arch Linux
+
+Download `sluice-installer.run` from the
 [latest release](https://github.com/terrificobjects/sluice-mixer/releases/latest),
 then in that folder:
 
@@ -21,69 +25,109 @@ bash sluice-installer.run
 ```
 
 It asks where to put Sluice, how many virtual inputs and outputs you want and how
-to set up your audio, then shows your setup before it changes anything. Run it
-again to update or to change your choices.
+to set up your audio. Before anything changes, it shows you the result:
 
-**As a pacman package:** use the `.pkg.tar.zst` from the same page with
-`sudo pacman -U`, or build it yourself:
+![The installer's preview of your setup](docs/images/installer-setup.png)
 
-```bash
-git clone https://github.com/terrificobjects/sluice-mixer.git
-cd sluice-mixer/packaging/arch
-makepkg -si
-```
+Run it again to update or to change your choices.
 
-**Other distros:** clone the repo and run `./install.sh`. It installs for your
-user only and needs `python-gobject`, `pyside6`, `gcc`, `pkg-config` and the
-PipeWire development files.
+### Other ways to install
 
-### First run without the installer
+- **pacman package:** download the `.pkg.tar.zst` from the same page and install it
+  with `sudo pacman -U`, or run `makepkg -si` in `packaging/arch`.
+- **Other distros:** clone the repo and run `./install.sh`. It needs
+  `python-gobject`, `pyside6`, `gcc`, `pkg-config` and the PipeWire development files.
 
-Open **Sluice** from the app menu. It asks before each step, and none of them
-need admin rights:
+With these, Sluice offers to set up its virtual devices the first time you open it.
+You can also run `sluice-setup`. To change how many there are:
+`sluice-setup --inputs 4 --outputs 2`.
 
-| Step | What it does |
+## General use
+
+### How it fits together
+
+Sound flows from left to right in the window: **inputs** go to **outputs**.
+
+| Part of the window | What it is |
 |---|---|
-| Virtual devices | Adds outputs Virtual A1–A3 and mics Virtual B1–B3 (about 2 seconds of silence) |
-| Routing engine | Runs in the background, now and at every login |
-| Tray icon | Starts at login |
-| Default output | Sends app sound to Virtual A1 |
+| **Hardware Inputs** | Your microphones and line inputs |
+| **Virtual Inputs** | Virtual A1, A2, A3… Apps play into these |
+| **Hardware Out** | Where you choose your real outputs, A1, A2… |
+| **Master Section** | The final volume of every output |
 
-In a terminal, use `sluice-setup` instead (`--yes`, `--status` or `--undo`). To
-change the number of virtual devices: `sluice-setup --inputs 4 --outputs 2`.
+Outputs come in two kinds: **A** outputs are ones you hear, such as headphones and
+speakers. **B** outputs are virtual microphones that Discord, OBS and other apps can
+record.
 
-## Use
+### Hear your apps
 
-**Mixer tab**
+1. Under **Hardware Out**, choose your headphones or speakers for **A1**.
+2. On a virtual input, press **A1**. It lights up, and you hear every app that plays
+   into that input.
+3. Press **A2** as well to hear it on a second output at the same time.
 
-- Pick your real outputs (A buses) under *Hardware Out*.
-- Press a strip's A buttons to hear it on those outputs.
-- Press its B buttons to send it to a virtual mic, then choose that mic in
-  Discord, OBS and so on.
+### Give each app its own fader
 
-**Apps tab**
+![The Apps tab, with an output and an input for each app](docs/images/apps.png)
 
-- Click **Add app…** and choose the app's output and input. Sluice remembers them.
-- If several windows of an app play at once, each gets its own row and device.
+1. Open the **Apps** tab and click **Add app…**.
+2. Choose the app's **output**, for example Virtual A2.
+3. If the app records sound, choose its **input** too.
 
-**Settings** (☰ → *Settings…*): how many strips and buses to show, and how long a
-stopped window keeps its row.
+Sluice remembers this and applies it every time the app plays. If several windows of
+one app play at once, each gets its own row.
 
-Closing or quitting the window doesn't stop your sound: the routing engine keeps
-running.
+### Send your microphone to Discord or OBS
+
+1. On a hardware input, choose your microphone.
+2. Press **B1** on that input.
+3. In Discord or OBS, choose **Virtual B1** as the microphone.
+
+To share game sound or music as well, press **B1** on that virtual input too.
+
+### Controls on each input
+
+| Control | What it does |
+|---|---|
+| Name | Click to rename, for example to "Music" |
+| **A1**, **B1**… | Send this input to that output, or stop sending it |
+| Fader | Volume. Double-click for 0 dB |
+| **M** | Mute |
+| **S** | Solo: silences every input that isn't soloed |
+| **⟳** | Reset this input if it goes silent |
+
+### Good to know
+
+- Closing the window doesn't stop your sound. Sluice stays in the system tray, and
+  routing continues even if you quit it.
+- Choose how many inputs and outputs to show in the menu at the top right, under
+  **Settings…**.
 
 ## Fix audio problems
 
 | Problem | Fix |
 |---|---|
-| One strip or bus is silent | **⟳** on that strip or bus |
-| Several are silent | ☰ → **Reset all devices** |
-| A USB device is plugged in but shows as unplugged | ☰ → **Reset USB…** |
-| Routing seems stuck | ☰ → **Restart routing engine** |
+| One input or output is silent | **⟳** on that input or output |
+| Several are silent | Menu → **Reset all devices** |
+| A USB device is plugged in but shows as unplugged | Menu → **Reset USB…** |
+| Routing seems stuck | Menu → **Restart routing engine** |
 
-**Reset USB** restarts a USB controller that stopped responding. Everything on
-that controller disconnects for a few seconds. It needs `polkit` and your admin
-password.
+**Reset USB** restarts a USB controller that stopped responding. Everything on that
+controller disconnects for a few seconds. It needs `polkit` and your admin password.
+
+## Control Sluice from other programs
+
+`sluicectl` works in a terminal, a script or a keyboard shortcut:
+
+```bash
+sluicectl status
+sluicectl mute hw1 toggle
+sluicectl volume A1 -6
+sluicectl route "Virtual A2" B1 on
+```
+
+To build your own tool, use the D-Bus API or the Python client. See the
+[API guide](docs/API.md).
 
 ## Files
 
@@ -102,7 +146,7 @@ sluice-uninstall
 If you installed the pacman package, use this instead:
 
 ```bash
-sluice-setup --undo            # removes the devices, engine and tray icon
+sluice-setup --undo
 sudo pacman -R sluice-mixer
 ```
 

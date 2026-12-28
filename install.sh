@@ -34,7 +34,7 @@ for c in pw-dump pw-link pw-cli pw-loopback cc pkg-config systemctl; do
 done
 
 engine_sum() {
-    cat "$APPDIR"/sluice/{__init__,common,graph,engine}.py "$APPDIR/bin/sluice-engine" \
+    cat "$APPDIR"/sluice/{__init__,common,graph,api,engine}.py "$APPDIR/bin/sluice-engine" \
         "$UNITDIR/sluice-engine.service" 2>/dev/null | sha256sum || true
 }
 
@@ -47,7 +47,7 @@ mkdir -p "$APPDIR"/{sluice,bin,meter,data} "$BINDIR" "$UNITDIR" "$APPS" "$AUTOST
          "$ICONROOT/scalable/apps"
 cp "$SRC"/sluice/*.py "$APPDIR/sluice/"
 cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup \
-   "$SRC"/bin/sluice-uninstall "$APPDIR/bin/"
+   "$SRC"/bin/sluice-uninstall "$SRC"/bin/sluicectl "$APPDIR/bin/"
 # replace, not overwrite: an open window is still running the old one
 cp --remove-destination "$SRC/meter/sluice-meter" "$APPDIR/meter/"
 cp -r "$SRC/data/icons" "$APPDIR/data/"
@@ -58,6 +58,7 @@ ln -sf "$APPDIR/bin/sluice" "$BINDIR/sluice"
 ln -sf "$APPDIR/bin/sluice-engine" "$BINDIR/sluice-engine"
 ln -sf "$APPDIR/bin/sluice-setup" "$BINDIR/sluice-setup"
 ln -sf "$APPDIR/bin/sluice-uninstall" "$BINDIR/sluice-uninstall"
+ln -sf "$APPDIR/bin/sluicectl" "$BINDIR/sluicectl"
 echo "Sluice app folder" > "$APPDIR/.sluice-app"
 sed "s|@BINDIR@|$BINDIR|g; s|@APPDIR@|$APPDIR|g" "$SRC/data/sluice-engine.service.in" \
     > "$UNITDIR/sluice-engine.service"

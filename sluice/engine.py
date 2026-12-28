@@ -13,7 +13,8 @@ that changes PipeWire. It:
   request (the same way Volume Control / `pactl move-sink-input` does, so
   WirePlumber remembers the choice per program);
 * saves the state to ~/.config/sluice/state.json;
-* offers a small D-Bus API (io.sluice.Engine) that the window uses.
+* answers the window on D-Bus (io.sluice.Engine1) and every other program
+  through the public API (io.sluice.Api1, see api.py).
 
 Links it owns: anything into a Sluice node's input, anything out of a Sluice
 node's output, anything out of a virtual input strip's loopback output (e.g.
@@ -33,6 +34,7 @@ import time
 from gi.repository import Gio, GLib
 
 from . import __version__
+from . import api as API
 from . import apprules as AR
 from . import common as C
 from .graph import Graph
@@ -178,6 +180,7 @@ class Engine:
         self.state.setdefault("app_rules", {})
         self.state["app_rules"] = {rid: AR.normalise_rule(r)
                                    for rid, r in self.state["app_rules"].items()}
+        self.api = API.Api(self)
         self.graph = Graph(self.queue_reconcile, self.on_pipewire_gone)
         GLib.timeout_add(1000, self.tick)
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -195,6 +198,9 @@ class Engine:
         self.conn = conn
         conn.register_object(C.ENGINE_OBJECT_PATH, self.node_info.interfaces[0],
                              self.on_method_call, None, None)
+        conn.register_object(C.API_OBJECT_PATH,
+                             Gio.DBusNodeInfo.new_for_xml(API.XML).interfaces[0],
+                             self.api.on_call, self.api.on_get, None)
 
     def on_name_lost(self, conn, name):
         C.log("another Sluice engine already runs; exiting")
@@ -355,6 +361,7 @@ class Engine:
         if self.conn is not None:
             self.conn.emit_signal(None, C.ENGINE_OBJECT_PATH, C.ENGINE_INTERFACE,
                                   "Changed", GLib.Variant("(s)", (snap,)))
+            self.api.emit_if_changed(self.conn)
 
     # ----------------------------------------------------------- discovery
 

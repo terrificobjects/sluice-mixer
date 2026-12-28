@@ -34,7 +34,7 @@ SYSTEM_DIR = "/opt/sluice-mixer"
 MARKER = ".sluice-app"
 APP_DIRS = ("sluice", "bin", "meter", "data")
 APP_FILES = ("README.md", "LICENSE")
-COMMANDS = ("sluice", "sluice-engine", "sluice-setup", "sluice-uninstall")
+COMMANDS = ("sluice", "sluice-engine", "sluice-setup", "sluice-uninstall", "sluicectl")
 
 NEEDED = ("python", "pyside6", "python-gobject", "glib2", "pipewire", "pipewire-pulse",
           "wireplumber", "libpulse", "polkit")

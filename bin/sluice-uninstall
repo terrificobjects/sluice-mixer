@@ -26,7 +26,7 @@ main() {
     fi
     pkill -u "$(id -u)" -f 'python3 -m sluice\.qt_gui' || true
     "$app/bin/sluice-setup" --undo --yes || true
-    for f in sluice sluice-engine sluice-setup sluice-uninstall; do
+    for f in sluice sluice-engine sluice-setup sluice-uninstall sluicectl; do
         case "$(readlink -f "$HOME/.local/bin/$f" 2>/dev/null)" in
             "$app"/*) rm -f "$HOME/.local/bin/$f" ;;
         esac

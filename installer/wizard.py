@@ -484,8 +484,7 @@ class Credits(Page):
         area.setWidgetResizable(True)
         area.setWidget(inner)
         self.box.addWidget(area, 1)
-        self.add(label("Sluice itself is free software under GPL-3.0-or-later. Its layout is "
-                       "inspired by Voicemeeter; the two are not connected.", faint=True))
+        self.add(label("Sluice itself is free software under GPL-3.0-or-later.", faint=True))
         self.open = QCheckBox("Open Sluice now")
         self.open.setChecked(True)
         self.add(self.open)
