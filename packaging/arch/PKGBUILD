@@ -14,7 +14,7 @@ optdepends=('qpwgraph: see the full audio graph'
             'polkit: reset a USB controller that stopped responding')
 install=sluice-mixer.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('4e1333b3a15fd9877977cde0a0de5f2a44ed1e7719682dc845bff6f984dd451a')
+sha256sums=('5ed7845bbd1e7272c840a3d913b9a3bfd95d98e6cf8bb57e99f26c17ff90e686')
 
 build() {
     cd "sluice-mixer-$pkgver"
