@@ -34,7 +34,7 @@ for c in pw-dump pw-link pw-cli pw-loopback cc pkg-config systemctl; do
 done
 
 engine_sum() {
-    cat "$APPDIR"/sluice/{__init__,common,graph,api,engine}.py "$APPDIR/bin/sluice-engine" \
+    cat "$APPDIR"/sluice/{__init__,common,graph,api,apprules,sandbox,engine}.py "$APPDIR/bin/sluice-engine" \
         "$UNITDIR/sluice-engine.service" 2>/dev/null | sha256sum || true
 }
 

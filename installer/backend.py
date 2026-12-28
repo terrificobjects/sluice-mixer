@@ -22,6 +22,7 @@ sys.path.insert(0, PAYLOAD)
 from sluice import __version__  # noqa: E402
 from sluice import common as C  # noqa: E402
 from sluice import setup as S  # noqa: E402
+from sluice import usbreset as USB  # noqa: E402
 
 HOME = os.path.expanduser("~")
 DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share")
@@ -43,10 +44,12 @@ OLD_SOUND = ("pulseaudio", "pulseaudio-alsa", "pulseaudio-bluetooth", "pulseaudi
 PROTECTED = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run",
              "/sbin", "/sys", "/tmp", "/usr", "/var")
 
-# $1 app files  $2 folder ("" = not needed)  $3 packages to drop first  rest: install
+# $1 app files  $2 folder ("" = not needed)  $3 packages to drop first
+# $4 where to put the Reset USB helper ("" = not needed)  rest: packages to install
 ROOT_SCRIPT = r"""
 set -eu
-src=$1; dest=$2; old=$3; shift 3
+umask 022
+src=$1; dest=$2; old=$3; helper=$4; shift 4
 if [ $# -gt 0 ]; then
     # download everything before removing anything
     pacman -Sw --needed --noconfirm -- "$@"
@@ -67,6 +70,10 @@ if [ -n "$dest" ]; then
     done
     chown -R root:root "${dest:?}"
     chmod -R u=rwX,go=rX "${dest:?}"
+fi
+if [ -n "$helper" ]; then
+    install -d -o root -g root -m 755 "$(dirname "$helper")"
+    install -o root -g root -m 644 "$src/sluice/usbreset.py" "$helper"
 fi
 """
 
@@ -183,11 +190,13 @@ class Plan:
     make_default: bool = True
     qpwgraph: bool = False
     pavucontrol: bool = False
+    usb_reset: bool = False      # needs a helper that only root can change
 
     def __post_init__(self):
         f = self.found
         self.pick_devices()
         self.folder = self.folder or f.app_dir or DEFAULT_DIR
+        self.usb_reset = os.path.exists(USB.HELPER) or had_open_helper(f.app_dir)
         if f.app_dir and f.state:    # an update keeps what was chosen before
             self.tray = os.path.exists(S.AUTOSTART)
             self.make_default = f.default_output == "virtual_input_1"
@@ -221,7 +230,15 @@ class Plan:
         return not writable(self.folder)
 
     def needs_admin(self):
-        return bool(self.packages() or self.dropped() or self.root_folder())
+        return bool(self.packages() or self.dropped() or self.root_folder()
+                    or self.helper_needed())
+
+    def helper_needed(self):
+        """In a folder only root can change, the app's own copy will do."""
+        if not self.usb_reset or self.root_folder():
+            return False
+        return not (USB.only_root_can_change(USB.HELPER)
+                    and same_file(USB.HELPER, os.path.join(PAYLOAD, "sluice", "usbreset.py")))
 
     def state(self):
         """The mixer settings Sluice will start with (also drawn as a preview)."""
@@ -272,6 +289,23 @@ def preview(plan):
     buses += [(bid, name, "Discord, OBS and others record this") for bid, name in mics]
     have = {b[0] for b in buses}
     return [(a, b, c, [r for r in routes if r in have]) for a, b, c, routes in sources], buses
+
+
+def same_file(a, b):
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def had_open_helper(app_dir):
+    """Before 2.3.2 Reset USB always worked, but ran a file any program could change."""
+    try:
+        with open(os.path.join(app_dir, "sluice", "usbreset.py")) as f:
+            return bool(app_dir) and "HELPER =" not in f.read()
+    except OSError:
+        return False
 
 
 def nearest_parent(path):
@@ -346,6 +380,8 @@ def describe(plan):
         out.append(("Installs", ", ".join(plan.packages())))
     if plan.dropped():
         out.append(("Removes", ", ".join(plan.dropped())))
+    if plan.helper_needed():
+        out.append(("Reset USB", f"Adds {USB.HELPER} (needs your admin password)"))
     if not plan.fresh:
         out.append(("Your routing", "Kept as it is"))
     out.append(("At login", "Routing engine" + (" and tray icon" if plan.tray else "")))
@@ -377,7 +413,8 @@ def do_admin(plan, log):
         raise InstallError(f"Remove the older Sluice in {dest} first.")
     log("Waiting for your admin password…")
     p = subprocess.Popen(["pkexec", "/bin/sh", "-c", ROOT_SCRIPT, "sluice-installer",
-                          PAYLOAD, dest, " ".join(plan.dropped()), *plan.packages()],
+                          PAYLOAD, dest, " ".join(plan.dropped()),
+                          USB.HELPER if plan.helper_needed() else "", *plan.packages()],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, errors="replace")
     tail = []

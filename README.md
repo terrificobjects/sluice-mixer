@@ -9,6 +9,7 @@ any output, each with its own fader, mute and level meter.
 - [General use](#general-use)
 - [Fix audio problems](#fix-audio-problems)
 - [Control Sluice from other programs](#control-sluice-from-other-programs)
+- [Security](#security)
 - [Files](#files)
 - [Uninstall](#uninstall)
 
@@ -113,7 +114,8 @@ To share game sound or music as well, press **B1** on that virtual input too.
 | Routing seems stuck | Menu → **Restart routing engine** |
 
 **Reset USB** restarts a USB controller that stopped responding. Everything on that
-controller disconnects for a few seconds. It needs `polkit` and your admin password.
+controller disconnects for a few seconds. It needs your admin password, and
+**Allow Reset USB** ticked in the installer.
 
 ## Control Sluice from other programs
 
@@ -128,6 +130,12 @@ sluicectl route "Virtual A2" B1 on
 
 To build your own tool, use the D-Bus API or the Python client. See the
 [API guide](docs/API.md).
+
+## Security
+
+The background engine is sandboxed: it can't directly open your documents, write outside
+its own settings or connect to the internet. See [SECURITY.md](SECURITY.md) for details,
+limits and how to report a problem.
 
 ## Files
 

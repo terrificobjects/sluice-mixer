@@ -23,7 +23,9 @@ for o in crt1.o Scrt1.o crti.o crtn.o crtbegin.o crtbeginS.o crtend.o crtendS.o;
 done
 cp "$src/meter/sluice-meter.c" "$work/"
 (cd "$work" && gcc -B"$work/crt/" -march=x86-64 -mtune=generic -O2 -Wall -Wextra \
-    -Wno-unused-parameter -s -o "$root/meter/sluice-meter" sluice-meter.c \
+    -Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fstack-protector-strong \
+    -fstack-clash-protection -fcf-protection -fPIE -pie -Wl,-z,relro,-z,now,-z,noexecstack \
+    -s -o "$root/meter/sluice-meter" sluice-meter.c \
     $(pkg-config --cflags --libs libpipewire-0.3) -lm)
 if readelf -n "$root/meter/sluice-meter" | grep -q 'ISA needed.*v[234]' ||
    objdump -d "$root/meter/sluice-meter" | grep -qE '%(ymm|zmm)'; then

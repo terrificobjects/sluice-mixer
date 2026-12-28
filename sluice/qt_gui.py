@@ -10,6 +10,7 @@ Qt on Linux runs on the GLib main loop, so the engine's Gio D-Bus API and the
 GLib-based meter helper are used as-is.
 """
 
+import html
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ import sys
 import time
 
 from gi.repository import Gio, GLib
+import shiboken6
 from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon,
                            QPainter, QPalette)
@@ -354,7 +356,7 @@ class DevicePicker(NoWheelCombo):
         self.addItems(labels)
         idx = names.index(current) if current in names else 0
         self.setCurrentIndex(idx)
-        self.setToolTip(labels[idx])
+        self.setToolTip(plain_tip(labels[idx]))
         self.updating = False
 
     def _on_selected(self, i):
@@ -363,6 +365,18 @@ class DevicePicker(NoWheelCombo):
 
 
 # ===================================================================== strip
+
+def plain_label(text=""):
+    """For text that other programs choose (app names, web page titles):
+    shown as it is, never as formatted text."""
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
+    return w
+
+
+def plain_tip(text):
+    return "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>" if text else ""
+
 
 def tool(text, name, tip, checkable=True):
     b = QToolButton()
@@ -402,7 +416,7 @@ class Strip(QFrame):
             self.picker = DevicePicker(lambda n: win.send({"strips": {sid: {"source": n}}}))
             lay.addWidget(self.picker)
         else:
-            self.sub = QLabel()
+            self.sub = plain_label()
             self.sub.setObjectName("stripSub")
             self.sub.setAlignment(Qt.AlignCenter)
             self.sub.setWordWrap(False)
@@ -502,11 +516,11 @@ class Strip(QFrame):
             apps = [a["name"] for a in snap.get("apps", []) if sink in a["sinks"]]
             if apps:
                 text = "▶ " + ", ".join(apps)
-                self.sub.setToolTip("Playing here: " + ", ".join(apps)
-                                    + f"\nPipeWire device: {sink}")
+                self.sub.setToolTip(plain_tip("Playing here: " + ", ".join(apps)
+                                              + f"\nPipeWire device: {sink}"))
             else:
                 text = sink
-                self.sub.setToolTip(f"Nothing is playing here\nPipeWire device: {sink}")
+                self.sub.setToolTip(plain_tip(f"Nothing is playing here\nPipeWire device: {sink}"))
             self.sub.setText(self.sub.fontMetrics().elidedText(text, Qt.ElideRight, 110))
             if self.sub.property("apps") != bool(apps):
                 self.sub.setProperty("apps", bool(apps))
@@ -532,12 +546,12 @@ class BusStrip(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
-        self.name = QLabel(bid)
+        self.name = plain_label(bid)
         self.name.setObjectName("busName")
         self.name.setAlignment(Qt.AlignCenter)
         self.name.setProperty("bank", bid[0])
         lay.addWidget(self.name)
-        self.dev = QLabel()
+        self.dev = plain_label()
         self.dev.setObjectName("busDev")
         self.dev.setAlignment(Qt.AlignCenter)
         lay.addWidget(self.dev)
@@ -573,7 +587,7 @@ class BusStrip(QFrame):
         desc = next((d["description"] for d in pool if d["name"] == dev), None)
         text = "not assigned" if dev is None else (desc or "unplugged")
         self.dev.setText(self.dev.fontMetrics().elidedText(text, Qt.ElideRight, 68))
-        self.dev.setToolTip(desc or dev or "Pick a device under Hardware Out")
+        self.dev.setToolTip(plain_tip(desc or dev or "Pick a device under Hardware Out"))
         self.fader.meter.dimmed = b["mute"]
         self.updating = False
 
@@ -674,10 +688,10 @@ class AppRow(QFrame):
         h.addWidget(ic)
         names = QVBoxLayout()
         names.setSpacing(2)
-        self.name = QLabel(rule["name"])
+        self.name = plain_label(rule["name"])
         set_tone(self.name, bold=True)
         names.addWidget(self.name)
-        self.status = QLabel()
+        self.status = plain_label()
         set_tone(self.status, "muted", small=True)
         names.addWidget(self.status)
         h.addLayout(names, 1)
@@ -729,9 +743,9 @@ class WindowRow(QFrame):
         h.addWidget(arrow)
         names = QVBoxLayout()
         names.setSpacing(1)
-        self.name = QLabel()
+        self.name = plain_label()
         names.addWidget(self.name)
-        self.status = QLabel()
+        self.status = plain_label()
         set_tone(self.status, "muted", small=True)
         names.addWidget(self.status)
         h.addLayout(names, 1)
@@ -758,7 +772,7 @@ class WindowRow(QFrame):
     def update_from(self, row, rule, snap):
         icon = "▶" if self.dir == "out" else "●"
         self.name.setText(f"{icon}  {row['label']}")
-        self.name.setToolTip(row.get("media") or "")
+        self.name.setToolTip(plain_tip(row.get("media") or ""))
         if row["active"]:
             cur = ", ".join(device_label(snap, d) for d in row["current"]) or "…"
             self.status.setText(("playing on " if self.dir == "out" else "recording from ") + cur)
@@ -798,7 +812,7 @@ class AddAppDialog(QDialog):
                 continue
             it = QListWidgetItem(icon_from(a["icon"]), a["name"])
             it.setData(Qt.UserRole, a["desktop_id"])
-            it.setToolTip(f"{a['comment']}\n{a['desktop_id']}".strip())
+            it.setToolTip(plain_tip(f"{a['comment']}\n{a['desktop_id']}".strip()))
             self.list.addItem(it)
         self.search.textChanged.connect(self._filter)
         self.list.itemDoubleClicked.connect(lambda *_: self._add())
@@ -986,7 +1000,7 @@ class SetupDialog(QDialog):
             r.hide()
             lay.addWidget(r)
             self.boxes[st["id"]], self.results[st["id"]] = cb, r
-        self.status = QLabel()
+        self.status = plain_label()
         set_tone(self.status, "muted")
         lay.addWidget(self.status)
         bb = QDialogButtonBox()
@@ -1062,14 +1076,14 @@ class UsbResetDialog(QDialog):
                       "back in. Your Sluice routing is kept.")
         head.setWordWrap(True)
         lay.addWidget(head)
-        self.missing = QLabel()
+        self.missing = plain_label()
         self.missing.setWordWrap(True)
         lay.addWidget(self.missing)
         self.list = QListWidget()
         self.list.setWordWrap(True)
         self.list.currentRowChanged.connect(self._on_pick)
         lay.addWidget(self.list, 1)
-        self.note = QLabel()
+        self.note = plain_label()
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
         bb = QDialogButtonBox()
@@ -1083,7 +1097,7 @@ class UsbResetDialog(QDialog):
     def refresh(self, keep=None):
         self.items = USB.controllers()
         gone = missing_devices(self.win.snap)
-        self.missing.setText("Missing now: <b>" + ", ".join(gone) + "</b>" if gone
+        self.missing.setText("Missing now: " + ", ".join(gone) if gone
                              else "All the devices Sluice uses are connected.")
         self.list.clear()
         for c in self.items:
@@ -1098,6 +1112,11 @@ class UsbResetDialog(QDialog):
         self._on_pick(self.list.currentRow())
 
     def _on_pick(self, i):
+        if USB.root_helper() is None:
+            self.go.setEnabled(False)
+            self._say("Reset USB isn't set up. Run the Sluice installer again and tick "
+                      "“Allow Reset USB”.", "warn")
+            return
         self.go.setEnabled(0 <= i < len(self.items) and self.proc is None)
         if not 0 <= i < len(self.items):
             self._say("Pick the controller to reset." if self.items
@@ -1118,7 +1137,8 @@ class UsbResetDialog(QDialog):
         i = self.list.currentRow()
         if self.proc is not None or not 0 <= i < len(self.items):
             return
-        if not shutil.which("pkexec"):
+        helper = USB.root_helper()
+        if helper is None or not shutil.which("pkexec"):
             self._say("✘ This needs pkexec (package: polkit).", "warn")
             return
         self.addr = self.items[i]["addr"]
@@ -1129,7 +1149,7 @@ class UsbResetDialog(QDialog):
         self.proc = QProcess(self)
         self.proc.finished.connect(self._done)
         self.proc.errorOccurred.connect(self._error)
-        self.proc.start("pkexec", ["/usr/bin/python3", "-I", os.path.abspath(USB.__file__),
+        self.proc.start("pkexec", ["/usr/bin/python3", "-I", helper,
                                    "--reset", self.addr])
 
     def _error(self, err):
@@ -1316,7 +1336,7 @@ class MixerWindow(QMainWindow):
         self.usb_banner = QWidget()
         ul = QHBoxLayout(self.usb_banner)
         ul.setContentsMargins(0, 0, 0, 0)
-        self.usb_msg = QLabel()
+        self.usb_msg = plain_label()
         self.usb_msg.setObjectName("banner")
         self.usb_msg.setWordWrap(True)
         ul.addWidget(self.usb_msg, 1)
@@ -1627,6 +1647,9 @@ class Tray(QSystemTrayIcon):
         self.menu = QMenu()
         self.setContextMenu(self.menu)
         self.activated.connect(self._on_activated)
+        # One handler for the whole menu, submenus included. The menu is rebuilt
+        # often, and a callback per item would stay in memory every time.
+        self.menu.triggered.connect(self._on_triggered)
         self.snap = None
         self.engine_up = False
         self._sig = None
@@ -1654,17 +1677,44 @@ class Tray(QSystemTrayIcon):
             self._sig = sig
             self._rebuild()
 
-    def _send(self, patch):
-        self.app.win.send(patch)
+    def _on_triggered(self, act):
+        todo = act.data()
+        if not todo:
+            return
+        kind, *rest = json.loads(todo)
+        if kind == "send":           # the change to make once switched on / off
+            on, off = rest
+            self.app.win.send(on if act.isChecked() else off)
+        else:
+            {"open": self.app.show_window, "start": self.app.win.start_engine,
+             "add": self.app.add_app, "usb": self.app.win.show_usb_reset,
+             "restart": self.app.win.restart_engine, "quit": self.app.quit_app}[kind]()
+
+    @staticmethod
+    def _command(menu, text, what, icon=None):
+        act = menu.addAction(text)
+        if icon is not None:
+            act.setIcon(icon)
+        act.setData(json.dumps([what]))
+
+    @staticmethod
+    def _choice(menu, text, checked, on, off=None):
+        act = menu.addAction(text)
+        act.setCheckable(True)
+        act.setChecked(checked)
+        act.setData(json.dumps(["send", on, on if off is None else off]))
+        return act
 
     def _rebuild(self):
         m = self.menu
+        old = m.findChildren(QMenu, options=Qt.FindDirectChildrenOnly)
         m.clear()
-        m.addAction(app_icon(), "Open Sluice Mixer", self.app.show_window)
+        for sub in old:   # clear() leaves submenus behind, and this runs often
+            shiboken6.delete(sub)   # PySide never frees all of it with deleteLater()
+        self._command(m, "Open Sluice Mixer", "open", app_icon())
         if not self.engine_up:
-            m.addAction(QIcon.fromTheme("media-playback-start"),
-                        "Start routing engine (stopped)",
-                        self.app.win.start_engine)
+            self._command(m, "Start routing engine (stopped)", "start",
+                          QIcon.fromTheme("media-playback-start"))
         snap = self.snap
         if snap and self.engine_up:
             st, lay = snap["state"], snap["layout"]
@@ -1683,13 +1733,8 @@ class Tray(QSystemTrayIcon):
                     sub.addSection(title)
                     grp = QActionGroup(sub)
                     for name, label in device_choices(snap, kind):
-                        act = sub.addAction(label)
-                        act.setCheckable(True)
-                        act.setChecked(r.get(field) == name)
-                        grp.addAction(act)
-                        act.triggered.connect(
-                            lambda _=False, x=rid, f=field, n=name:
-                            self._send({"app_rules": {x: {f: n}}}))
+                        grp.addAction(self._choice(sub, label, r.get(field) == name,
+                                                   {"app_rules": {rid: {field: name}}}))
                 wrows = snap.get("app_windows", {}).get(rid, [])
                 if wrows:
                     sub.addSection("Windows")
@@ -1701,14 +1746,10 @@ class Tray(QSystemTrayIcon):
                     choices = [(None, "App default")] + [
                         c for c in device_choices(snap, kind) if c[0] is not None]
                     for name, label in choices:
-                        act = wm.addAction(label)
-                        act.setCheckable(True)
-                        act.setChecked(wr.get("device") == name)
-                        grp.addAction(act)
-                        act.triggered.connect(
-                            lambda _=False, x=rid, w=wr["id"], n=name:
-                            self._send({"app_windows": {x: {w: {"device": n}}}}))
-            m.addAction(QIcon.fromTheme("list-add"), "Add app…", self.app.add_app)
+                        grp.addAction(self._choice(
+                            wm, label, wr.get("device") == name,
+                            {"app_windows": {rid: {wr["id"]: {"device": name}}}}))
+            self._command(m, "Add app…", "add", QIcon.fromTheme("list-add"))
             m.addSection("Strips")
             bus_ids = lay["hw_buses"] + lay["virtual_buses"]
             for sid in lay["hw_strips"] + lay["virtual_strips"]:
@@ -1718,31 +1759,24 @@ class Tray(QSystemTrayIcon):
                 flags = " ".join(s["routes"]) or "—"
                 sub = m.addMenu(f"{s['label']}   [{flags}]{'  (muted)' if s['mute'] else ''}")
                 for bid in bus_ids:
-                    act = sub.addAction(f"Send to {bid}")
-                    act.setCheckable(True)
-                    act.setChecked(bid in s["routes"])
-                    act.toggled.connect(
-                        lambda on, x=sid, b=bid, r=tuple(s["routes"]):
-                        self._send({"strips": {x: {"routes": sorted(
-                            (set(r) | {b}) if on else (set(r) - {b}))}}}))
+                    routes = set(s["routes"])
+                    self._choice(sub, f"Send to {bid}", bid in routes,
+                                 {"strips": {sid: {"routes": sorted(routes | {bid})}}},
+                                 {"strips": {sid: {"routes": sorted(routes - {bid})}}})
                 sub.addSeparator()
-                mute = sub.addAction("Mute")
-                mute.setCheckable(True)
-                mute.setChecked(s["mute"])
-                mute.toggled.connect(lambda on, x=sid: self._send({"strips": {x: {"mute": on}}}))
+                self._choice(sub, "Mute", s["mute"], {"strips": {sid: {"mute": True}}},
+                             {"strips": {sid: {"mute": False}}})
             m.addSection("Buses")
             for bid in bus_ids:
                 b = st["buses"][bid]
                 if not b.get("device"):
                     continue
-                act = m.addAction(f"Mute {bid}")
-                act.setCheckable(True)
-                act.setChecked(b["mute"])
-                act.toggled.connect(lambda on, x=bid: self._send({"buses": {x: {"mute": on}}}))
+                self._choice(m, f"Mute {bid}", b["mute"], {"buses": {bid: {"mute": True}}},
+                             {"buses": {bid: {"mute": False}}})
         m.addSeparator()
-        m.addAction("Reset USB…", self.app.win.show_usb_reset)
-        m.addAction("Restart routing engine", self.app.win.restart_engine)
-        m.addAction("Quit tray (routing keeps running)", self.app.quit_app)
+        self._command(m, "Reset USB…", "usb")
+        self._command(m, "Restart routing engine", "restart")
+        self._command(m, "Quit tray (routing keeps running)", "quit")
 
 
 # ======================================================================= app

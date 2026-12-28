@@ -39,6 +39,7 @@ OPTIONAL_CREDITS = {
 
 def label(text, bold=False, faint=False, size=0):
     w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)     # folder and device names are not ours
     w.setWordWrap(True)
     f = w.font()
     f.setBold(bold)
@@ -247,6 +248,10 @@ class Audio(Page):
         self.default = QCheckBox("Send app sound to Virtual A1 by default")
         self.default.setChecked(p.make_default)
         self.add(self.tray, self.default)
+        self.usb = QCheckBox("Allow Reset USB, for USB audio that stops responding "
+                             "(needs your admin password)")
+        self.usb.setChecked(p.usb_reset)
+        self.add(self.usb)
         self.tools = {}
         for pkg, text in (("qpwgraph", "Install qpwgraph, a map of every audio connection"),
                           ("pavucontrol", "Install pavucontrol, a classic volume control")):
@@ -271,6 +276,7 @@ class Audio(Page):
         p.alsa = self.alsa.isChecked()
         p.jack = self.jack.isChecked()
         p.tray, p.make_default = self.tray.isChecked(), self.default.isChecked()
+        p.usb_reset = self.usb.isChecked()
         for pkg, box in self.tools.items():
             setattr(p, pkg, box.isChecked())
         if self.a1:

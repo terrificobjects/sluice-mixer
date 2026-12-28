@@ -37,6 +37,7 @@ from . import __version__
 from . import api as API
 from . import apprules as AR
 from . import common as C
+from . import sandbox
 from .graph import Graph
 
 DBUS_XML = f"""
@@ -57,6 +58,7 @@ DBUS_XML = f"""
 
 PENDING_SECONDS = 2.0
 STRIP_LABEL_MAX = 40
+MAX_ABSENT = 32        # virtual devices to remember while they don't exist
 
 
 def spa_props(d):
@@ -390,10 +392,26 @@ class Engine:
         return {"hw_sources": hw_sources, "hw_sinks": hw_sinks,
                 "virtual_sinks": v_sinks, "virtual_sources": v_sources}
 
+    def forget_old_devices(self, inv):
+        """Programs can create devices under ever new names; without a limit
+        the settings would grow for as long as they do."""
+        st = self.state
+        sinks = {C.virtual_strip_id(e["name"]) for e in inv["virtual_sinks"]}
+        sources = {e["name"] for e in inv["virtual_sources"]}
+        strips = [s for s in st["strips"] if s.startswith("v-") and s not in sinks]
+        buses = [b for b, v in st["buses"].items()
+                 if b.startswith("B") and v.get("device") not in sources]
+        old = 0
+        for kind, gone in (("strips", strips), ("buses", buses)):
+            for key in gone[:max(0, len(gone) - MAX_ABSENT)]:
+                del st[kind][key]
+                old += 1
+        return old > 0
+
     def adopt_virtual_devices(self, inv):
         """Give each virtual sink a strip and each virtual source a B bus."""
         st = self.state
-        changed = False
+        changed = self.forget_old_devices(inv)
         for v in inv["virtual_sinks"]:
             sid = C.virtual_strip_id(v["name"])
             if sid not in st["strips"]:
@@ -453,6 +471,8 @@ class Engine:
         cached = self.app_info_cache.get(key)
         if cached:
             return cached
+        if len(self.app_info_cache) > 300:   # apps choose their own names
+            self.app_info_cache.clear()
         name, icon = app_name, p.get("application.icon_name") or ""
         candidates = [app_id, binary, app_name.lower().replace(" ", "-")]
         for cand in candidates:
@@ -667,7 +687,7 @@ class Engine:
             fixed.add((rid, d))
             self.mem_dirty.discard((rid, d))
             if want and want == self.enforced.get(nid) and devices.get(nid) == {want}:
-                self.run(["pactl", "move-sink-input" if d == "out" else "move-source-output",
+                self.run(["pactl", "--", "move-sink-input" if d == "out" else "move-source-output",
                           str(self.graph.props(nid).get("object.serial")), want])
             elif not want and nid not in self.overridden:
                 self.run(["pw-metadata", str(nid), "target.object", "-1"])
@@ -699,7 +719,7 @@ class Engine:
             C.log(f"app rule: {name} {'output' if d == 'out' else 'input'} "
                   f"(stream {nid}) -> {want}")
             if shutil.which("pactl") and serial is not None:
-                self.run(["pactl", "move-sink-input" if d == "out" else "move-source-output",
+                self.run(["pactl", "--", "move-sink-input" if d == "out" else "move-source-output",
                           str(serial), want])
             else:
                 self.run(["pw-metadata", str(nid), "target.object", want, "Spa:String"])
@@ -832,7 +852,7 @@ class Engine:
         for kind, dev, key in jobs:
             C.log(f"reset {key}" + (f" (device {dev})" if dev else ""))
             if dev:
-                self.run(["pactl", f"suspend-{kind}", dev, "1"])
+                self.run(["pactl", "--", f"suspend-{kind}", dev, "1"])
             ch = self.children.get(key)
             if ch is not None:
                 ch.stop()
@@ -841,7 +861,7 @@ class Engine:
         def resume():
             for kind, dev, _ in jobs:
                 if dev:
-                    self.run(["pactl", f"suspend-{kind}", dev, "0"])
+                    self.run(["pactl", "--", f"suspend-{kind}", dev, "0"])
             self.queue_reconcile()
             return False
         if jobs:
@@ -864,7 +884,7 @@ class Engine:
             if shutil.which("pactl") and s["serial"] is not None:
                 # pipewire-pulse sets the stream's target in the "default"
                 # metadata; WirePlumber moves it and remembers it per program
-                self.run(["pactl", "move-sink-input", str(s["serial"]), sink])
+                self.run(["pactl", "--", "move-sink-input", str(s["serial"]), sink])
             else:
                 self.run(["pw-metadata", str(s["id"]), "target.object", sink, "Spa:String"])
 
@@ -1266,6 +1286,7 @@ class Engine:
 
 
 def main():
+    sandbox.enter_engine()   # before anything can start a thread
     loop = GLib.MainLoop()
     engine = Engine(loop)
     engine.exit_code = 0

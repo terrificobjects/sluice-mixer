@@ -24,7 +24,7 @@ main() {
         read -r -p "Continue? [y/N] " a || a=n
         case "$a" in y|Y|yes) ;; *) echo "Nothing was changed."; exit 0 ;; esac
     fi
-    pkill -u "$(id -u)" -f 'python3 -m sluice\.qt_gui' || true
+    pkill -u "$(id -u)" -f 'python3 (-P )?-m sluice\.qt_gui' || true
     "$app/bin/sluice-setup" --undo --yes || true
     for f in sluice sluice-engine sluice-setup sluice-uninstall sluicectl; do
         case "$(readlink -f "$HOME/.local/bin/$f" 2>/dev/null)" in
@@ -39,9 +39,15 @@ main() {
     # only what Sluice put there, in case the folder holds something else too
     local own=()
     for d in sluice bin meter data README.md LICENSE .sluice-app; do own+=("$app/$d"); done
+    local helper=/usr/local/lib/sluice
     if [ -w "$app" ]; then
         rm -rf "${own[@]}"
         rmdir "$app" 2>/dev/null || true
+        if [ -e "$helper/usbreset.py" ]; then
+            echo "Your admin password is needed to remove the Reset USB helper."
+            pkexec /bin/sh -c 'rm -f "$1/usbreset.py"; rmdir "$1" 2>/dev/null || true' \
+                sh "$helper" || echo "Kept $helper/usbreset.py (harmless without Sluice)." >&2
+        fi
     else
         pkexec /bin/sh -c 'd=$1; shift; rm -rf "$@"; rmdir "$d" 2>/dev/null || true' \
             sh "$app" "${own[@]}" || true

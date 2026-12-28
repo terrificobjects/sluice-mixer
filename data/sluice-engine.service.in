@@ -9,5 +9,22 @@ ExecStart=@BINDIR@/sluice-engine
 Restart=always
 RestartSec=2
 
+# Limits on what the engine and everything it starts can ask of the kernel.
+# Access to files is limited by the engine itself (sluice/sandbox.py).
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @sandbox
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+
+# If it ever leaks, it is restarted instead of filling up the computer
+MemoryMax=1G
+TasksMax=512
+
 [Install]
 WantedBy=pipewire.service default.target

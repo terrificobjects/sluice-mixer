@@ -17,6 +17,8 @@ import shlex
 
 from gi.repository import Gio, GLib
 
+from .sandbox import data_dirs
+
 WRAPPERS = {"env", "sh", "bash", "dash", "zsh", "exec", "nice", "ionice",
             "gamemoderun", "prime-run", "flatpak", "snap", "gtk-launch",
             "kioclient", "kioclient5", "kioclient6", "python", "python3", "java"}
@@ -36,7 +38,10 @@ def _desktop(desktop_id):
 
 
 def is_installed(desktop_id):
-    return _desktop(desktop_id) is not None
+    # an entry the sandbox can't read is still installed: keep its rule
+    return _desktop(desktop_id) is not None or any(
+        os.path.lexists(os.path.join(d, "applications", f"{desktop_id}.desktop"))
+        for d in data_dirs())
 
 
 def desktop_id_of(info):

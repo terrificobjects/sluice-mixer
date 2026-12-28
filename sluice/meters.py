@@ -5,6 +5,7 @@ import subprocess
 
 from gi.repository import GLib
 
+from . import sandbox
 from .common import die_with_parent, log
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -45,10 +46,20 @@ class MeterHelper:
         if exe is None:
             log("sluice-meter helper not found; meters disabled")
             return
-        self.proc = subprocess.Popen(
-            [exe, "--name", self.node_name] + ports,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, bufsize=0, preexec_fn=die_with_parent)
+        rules = sandbox.for_meter(exe)
+
+        def before_start():
+            die_with_parent()
+            if rules is not None:
+                sandbox.enter(rules)
+        try:
+            self.proc = subprocess.Popen(
+                [exe, "--name", self.node_name] + ports,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, bufsize=0, preexec_fn=before_start)
+        finally:
+            if rules is not None:
+                os.close(rules)
         os.set_blocking(self.proc.stdout.fileno(), False)
         self.watch = GLib.io_add_watch(self.proc.stdout.fileno(), GLib.PRIORITY_DEFAULT,
                                        GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,

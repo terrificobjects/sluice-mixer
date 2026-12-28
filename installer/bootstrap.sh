@@ -28,7 +28,7 @@ command -v pacman >/dev/null || fail "This installer is for CachyOS and Arch Lin
 [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || fail "Open this from your desktop; it needs a window."
 [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] || fail "Log in to your desktop normally first, then run this again."
 
-if ! /usr/bin/python3 -c 'import PySide6.QtWidgets' 2>/dev/null; then
+if ! /usr/bin/python3 -I -c 'import PySide6.QtWidgets' 2>/dev/null; then
     say "The installer's window needs one package: pyside6."
     if [ -t 0 ]; then
         sudo pacman -S --needed pyside6 || fail "pyside6 was not installed. Update your system (sudo pacman -Syu), then run this again."
@@ -41,7 +41,7 @@ tmp="$(mktemp -d)"
 # shellcheck disable=SC2064
 trap "rm -rf -- '${tmp:?}'" EXIT
 unpack "$tmp"
-/usr/bin/python3 "$tmp/installer/wizard.py" || code=$?
+/usr/bin/env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -B "$tmp/installer/wizard.py" || code=$?
 exit $code
 }
 PAYLOAD_LINE=@LINE@

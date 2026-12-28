@@ -76,9 +76,16 @@ static void on_timer(void *userdata, uint64_t expirations)
 		uint32_t bits = __atomic_exchange_n(&d->peak[i], 0u, __ATOMIC_RELAXED);
 		float v;
 		memcpy(&v, &bits, sizeof(v));
+		/* other programs choose these numbers: keep each one short (at
+		 * most "999.00000" and a space) so that the line always fits */
 		if (!isfinite(v))
 			v = 0.0f;
-		len += snprintf(line + len, sizeof(line) - len, i ? " %.5f" : "%.5f", v);
+		if (v > 999.0f)
+			v = 999.0f;
+		int n = snprintf(line + len, sizeof(line) - len, i ? " %.5f" : "%.5f", v);
+		if (n < 0 || (size_t)n >= sizeof(line) - len - 1)
+			break;
+		len += (size_t)n;
 	}
 	line[len++] = '\n';
 	if (write(STDOUT_FILENO, line, len) < 0 && errno == EPIPE)
@@ -112,6 +119,7 @@ int main(int argc, char *argv[])
 	int first = 1;
 
 	prctl(PR_SET_PDEATHSIG, SIGTERM);
+	prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 	signal(SIGPIPE, SIG_IGN);
 
 	if (argc > 2 && strcmp(argv[1], "--name") == 0) {
@@ -125,6 +133,10 @@ int main(int argc, char *argv[])
 
 	pw_init(&argc, &argv);
 	d.loop = pw_main_loop_new(NULL);
+	if (d.loop == NULL) {
+		fprintf(stderr, "cannot create the main loop\n");
+		return 1;
+	}
 	struct pw_loop *l = pw_main_loop_get_loop(d.loop);
 	pw_loop_add_signal(l, SIGINT, do_quit, &d);
 	pw_loop_add_signal(l, SIGTERM, do_quit, &d);
@@ -143,6 +155,10 @@ int main(int argc, char *argv[])
 			"node.always-process", "true",
 			NULL),
 		&filter_events, &d);
+	if (d.filter == NULL) {
+		fprintf(stderr, "cannot create the filter\n");
+		return 1;
+	}
 
 	for (int i = first; i < argc; i++) {
 		struct port *p = pw_filter_add_port(

@@ -3,5 +3,6 @@
 #   sluice          open the mixer
 #   sluice --tray   start in the system tray only (used at login)
 APPDIR="${SLUICE_APPDIR:-$(dirname "$(readlink -f "$0")")/..}"
-export PYTHONPATH="$APPDIR${PYTHONPATH:+:$PYTHONPATH}"
-exec /usr/bin/python3 -m sluice.qt_gui "$@"
+export PYTHONPATH="$APPDIR"
+# -P: never load code from the current folder
+exec /usr/bin/python3 -P -m sluice.qt_gui "$@"

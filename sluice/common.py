@@ -66,6 +66,8 @@ def linear_to_db(lin):
 
 
 def clamp(v, lo, hi):
+    if v != v:       # not a number: never let that turn into full volume
+        return lo
     return max(lo, min(hi, v))
 
 

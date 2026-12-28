@@ -5,10 +5,12 @@ into it vanishes, audio interfaces included, until the controller's driver is
 restarted. Finding the controller needs no special rights; restarting it does,
 so the window runs this same file through pkexec:
 
-    pkexec /usr/bin/python3 -I usbreset.py --reset 0000:16:00.0
+    pkexec /usr/bin/python3 -I /usr/local/lib/sluice/usbreset.py --reset 0000:16:00.0
 
 This file is run as root: it must stay self-contained (standard library only,
-no imports from the rest of Sluice).
+no imports from the rest of Sluice), and only a copy that nobody but root can
+change is ever used (root_helper). A Sluice installed in a home folder gets
+such a copy from the installer, if the user wants Reset USB.
 """
 
 import os
@@ -18,6 +20,7 @@ import sys
 import time
 
 SYS = "/sys"
+HELPER = "/usr/local/lib/sluice/usbreset.py"
 ADDR = re.compile(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]")
 XHCI_CLASS = "0x0c0330"
 STEP_TIMEOUT = 20.0
@@ -25,6 +28,28 @@ STEP_TIMEOUT = 20.0
 EXIT_FAILED = 1
 EXIT_STUCK = 3
 EXIT_REFUSED = 4
+
+
+def only_root_can_change(path):
+    path = os.path.abspath(path)
+    if os.path.realpath(path) != path:
+        return False
+    while True:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            return False
+        if path == "/":
+            return True
+        path = os.path.dirname(path)
+
+
+def root_helper():
+    """The copy of this file that is safe to run as root, or None."""
+    return next((p for p in (os.path.realpath(__file__), HELPER)
+                 if only_root_can_change(p)), None)
 
 
 def read(*parts):
