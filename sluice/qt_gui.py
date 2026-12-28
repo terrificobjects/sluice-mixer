@@ -18,7 +18,7 @@ import sys
 import time
 
 from gi.repository import Gio, GLib
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon,
                            QPainter, QPalette)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
@@ -34,6 +34,7 @@ from . import __version__
 from . import apprules as AR
 from . import setup as SETUP
 from . import common as C
+from . import usbreset as USB
 from .meters import MeterHelper
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -611,6 +612,26 @@ def device_label(snap, name):
     return name
 
 
+def missing_devices(snap):
+    """Names of the hardware devices Sluice is set to use that aren't there."""
+    if not snap:
+        return []
+    st, lay, inv = snap["state"], snap["layout"], snap.get("inventory") or {}
+    if "hw_sinks" not in inv or "hw_sources" not in inv:
+        return []   # the engine is still starting
+    pairs = [(st["buses"].get(b, {}).get("device"), "hw_sinks") for b in lay["hw_buses"]]
+    pairs += [(st["strips"].get(s, {}).get("source"), "hw_sources") for s in lay["hw_strips"]]
+    out = []
+    for name, pool in pairs:
+        if name and name not in {d["name"] for d in inv[pool]}:
+            # alsa_output.usb-Maker_Model-00.analog-stereo -> Maker Model
+            short = name.split(".")[1] if name.count(".") >= 2 else name
+            short = short.removeprefix("usb-").rsplit("-", 1)[0].replace("_", " ")
+            if short not in out:
+                out.append(short)
+    return out
+
+
 class DeviceCombo(NoWheelCombo):
     """Output or input picker for one app; sends the choice to the engine."""
 
@@ -1022,6 +1043,138 @@ class SetupDialog(QDialog):
         self.later.setEnabled(True)
 
 
+class UsbResetDialog(QDialog):
+    """Restart a USB controller, for when it died and took the audio devices
+    plugged into it along (see sluice/usbreset.py). Needs the admin password."""
+
+    def __init__(self, win):
+        super().__init__(win if win.isVisible() else None)
+        self.win = win
+        self.proc = None
+        self.setWindowTitle("Reset USB")
+        self.setWindowIcon(app_icon())
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        head = QLabel("If a USB headset or interface is plugged in but shows as "
+                      "<i>unplugged</i>, its USB controller may have stopped responding. "
+                      "Resetting it is like unplugging everything on it and plugging it "
+                      "back in. Your Sluice routing is kept.")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        self.missing = QLabel()
+        self.missing.setWordWrap(True)
+        lay.addWidget(self.missing)
+        self.list = QListWidget()
+        self.list.setWordWrap(True)
+        self.list.currentRowChanged.connect(self._on_pick)
+        lay.addWidget(self.list, 1)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+        bb = QDialogButtonBox()
+        self.go = bb.addButton("Reset…", QDialogButtonBox.ActionRole)
+        self.close_btn = bb.addButton("Close", QDialogButtonBox.RejectRole)
+        self.go.clicked.connect(self._run)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.refresh()
+
+    def refresh(self, keep=None):
+        self.items = USB.controllers()
+        gone = missing_devices(self.win.snap)
+        self.missing.setText("Missing now: <b>" + ", ".join(gone) + "</b>" if gone
+                             else "All the devices Sluice uses are connected.")
+        self.list.clear()
+        for c in self.items:
+            names = ", ".join(d["name"] for d in c["devices"]) or "nothing connected"
+            item = QListWidgetItem(f"Controller {c['addr'][5:]}"
+                                   + ("  ⚠ stopped responding" if c["dead"] else "")
+                                   + f"\n{names}")
+            self.list.addItem(item)
+        rows = [i for i, c in enumerate(self.items) if c["addr"] == keep] \
+            or [i for i, c in enumerate(self.items) if c["dead"]]
+        self.list.setCurrentRow(rows[0] if rows else -1)
+        self._on_pick(self.list.currentRow())
+
+    def _on_pick(self, i):
+        self.go.setEnabled(0 <= i < len(self.items) and self.proc is None)
+        if not 0 <= i < len(self.items):
+            self._say("Pick the controller to reset." if self.items
+                      else "No USB controllers found.", "muted")
+        elif any(d["input"] for d in self.items[i]["devices"]):
+            self._say("⚠ Your keyboard or mouse may be on this controller. It will stop "
+                      "for a few seconds, and stay off if the reset fails.", "warn")
+        elif self.items[i]["devices"]:
+            self._say("Everything listed on it will disconnect for a few seconds.", "muted")
+        else:
+            self._say("", "muted")
+
+    def _say(self, text, tone):
+        self.note.setText(text)
+        set_tone(self.note, tone)
+
+    def _run(self):
+        i = self.list.currentRow()
+        if self.proc is not None or not 0 <= i < len(self.items):
+            return
+        if not shutil.which("pkexec"):
+            self._say("✘ This needs pkexec (package: polkit).", "warn")
+            return
+        self.addr = self.items[i]["addr"]
+        self.go.setEnabled(False)
+        self.list.setEnabled(False)
+        self.close_btn.setEnabled(False)
+        self._say("Waiting for your password, then resetting (up to a minute)…", "muted")
+        self.proc = QProcess(self)
+        self.proc.finished.connect(self._done)
+        self.proc.errorOccurred.connect(self._error)
+        self.proc.start("pkexec", ["/usr/bin/python3", "-I", os.path.abspath(USB.__file__),
+                                   "--reset", self.addr])
+
+    def _error(self, err):
+        if err == QProcess.FailedToStart:
+            self._finish("✘ Could not start pkexec.", "warn")
+
+    def _done(self, code, _status):
+        out = bytes(self.proc.readAllStandardOutput()).decode(errors="replace").strip()
+        if code == 126:
+            self._finish("Cancelled. Nothing was changed.", "muted")
+        elif code == 127:
+            self._finish("✘ Not allowed: the admin password was not accepted.", "warn")
+        elif code != 0:
+            self._finish("✘ " + (out or "The reset failed."), "warn")
+        else:
+            # give PipeWire and the engine a moment to pick the devices up again
+            self._say("Restarted. Waiting for the audio devices…", "muted")
+            self._tries = 0
+            self._wait_devices()
+
+    def _wait_devices(self):
+        gone = missing_devices(self.win.snap)
+        self._tries += 1
+        if gone and self._tries < 20:
+            QTimer.singleShot(500, self._wait_devices)
+        elif gone:
+            self._finish("The controller was restarted, but these are still missing: "
+                         + ", ".join(gone) + ". Check that they are switched on, or try "
+                         "another USB port.", "warn")
+        else:
+            self._finish("✔ Done. All the devices Sluice uses are connected.", "good")
+
+    def _finish(self, text, tone):
+        self.proc = None
+        self.list.setEnabled(True)
+        self.close_btn.setEnabled(True)
+        self.refresh(keep=self.addr)
+        self._say(text, tone)
+        self.win.check_usb(force=True)
+
+    def reject(self):
+        if self.proc is None:   # not halfway through a reset
+            super().reject()
+
+
 class LayoutDialog(QDialog):
     def __init__(self, win, st):
         super().__init__(win)
@@ -1139,6 +1292,7 @@ class MixerWindow(QMainWindow):
         m.addAction("Open qpwgraph", self.open_qpwgraph)
         m.addAction("Open Volume Control (pavucontrol)", self.open_pavucontrol)
         m.addAction("Reset all devices", self.reset_all)
+        m.addAction("Reset USB…", self.show_usb_reset)
         m.addAction("Restart routing engine", self.restart_engine)
         m.addSeparator()
         m.addAction("About Sluice", self.show_about)
@@ -1157,6 +1311,21 @@ class MixerWindow(QMainWindow):
         start.clicked.connect(self.start_engine)
         bl.addWidget(start)
         root.addWidget(self.banner)
+
+        self.usb_banner = QWidget()
+        ul = QHBoxLayout(self.usb_banner)
+        ul.setContentsMargins(0, 0, 0, 0)
+        self.usb_msg = QLabel()
+        self.usb_msg.setObjectName("banner")
+        self.usb_msg.setWordWrap(True)
+        ul.addWidget(self.usb_msg, 1)
+        fix = QPushButton("Reset USB…")
+        fix.clicked.connect(self.show_usb_reset)
+        ul.addWidget(fix)
+        self.usb_banner.hide()
+        self.usb_checked = 0.0
+        self.usb_gone = None
+        root.addWidget(self.usb_banner)
 
         body = QWidget()
         self.body = QHBoxLayout(body)
@@ -1254,6 +1423,7 @@ class MixerWindow(QMainWindow):
             p.update_devices(inv["hw_sinks"], st["buses"][bid].get("device"))
         self.update_meter_ports()
         self.app.tray.update_from(snap)
+        self.check_usb()
 
     def update_meter_ports(self):
         # The meters stay connected while Sluice runs, also when the window is
@@ -1404,6 +1574,22 @@ class MixerWindow(QMainWindow):
             "Routing runs in <tt>sluice-engine.service</tt> and keeps working "
             "with this window closed.<br><br>by nissanalgaib")
 
+    def check_usb(self, force=False):
+        """Say so when a device is missing because its USB controller died."""
+        gone = missing_devices(self.snap)
+        now = time.monotonic()
+        if gone == self.usb_gone and not force and (not gone or now - self.usb_checked < 30):
+            return
+        self.usb_gone, self.usb_checked = gone, now
+        dead = bool(gone) and any(c["dead"] for c in USB.controllers())
+        if dead:
+            self.usb_msg.setText("A USB controller stopped responding. Missing: "
+                                 + ", ".join(gone) + ".")
+        self.usb_banner.setVisible(dead)
+
+    def show_usb_reset(self):
+        UsbResetDialog(self).exec()
+
     def show_layout_dialog(self):
         if self.snap:
             LayoutDialog(self, self.snap["state"]).exec()
@@ -1553,6 +1739,7 @@ class Tray(QSystemTrayIcon):
                 act.setChecked(b["mute"])
                 act.toggled.connect(lambda on, x=bid: self._send({"buses": {x: {"mute": on}}}))
         m.addSeparator()
+        m.addAction("Reset USB…", self.app.win.show_usb_reset)
         m.addAction("Restart routing engine", self.app.win.restart_engine)
         m.addAction("Quit tray (routing keeps running)", self.app.quit_app)
 
@@ -1597,6 +1784,8 @@ class SluiceApp(QApplication):
             w.update()
 
     def show_window(self):
+        if self.win.isMinimized():
+            self.win.showNormal()
         self.win.show()
         self.win.raise_()
         self.win.activateWindow()
@@ -1619,9 +1808,80 @@ class SluiceApp(QApplication):
         self.quit()
 
 
+class SingleInstance:
+    """Only one Sluice window + tray per login. The first one owns a name on
+    the session bus; a later launch asks it to show its window and exits."""
+
+    PATH = "/io/sluice/Mixer"
+    IFACE = "io.sluice.Mixer1"
+    XML = (f"<node><interface name='{IFACE}'><method name='Show'>"
+           "<arg type='s' name='activation_token' direction='in'/>"
+           "</method></interface></node>")
+
+    def __init__(self):
+        self.app = None
+        self.wanted = False   # asked to show before the window existed
+        try:
+            self.conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error as e:
+            C.log(f"no session bus ({e.message}); can't check for another Sluice")
+            self.conn = None
+            return
+        # answer calls before owning the name, so none can get lost
+        self.conn.register_object(
+            self.PATH, Gio.DBusNodeInfo.new_for_xml(self.XML).interfaces[0],
+            self._on_call, None, None)
+
+    def acquire(self):
+        """True if this is the only Sluice (or if there is no way to tell)."""
+        if self.conn is None:
+            return True
+        try:
+            (reply,) = self.conn.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "RequestName", GLib.Variant("(su)", (C.APP_ID, 4)),   # 4: don't queue
+                GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 3000, None).unpack()
+        except GLib.Error as e:
+            C.log(f"RequestName failed: {e.message}")
+            return True
+        return reply in (1, 4)   # now the owner / already the owner
+
+    def show_other(self):
+        """Ask the running Sluice to come to the front."""
+        # Wayland only lets a window raise itself with the launcher's token
+        token = os.environ.get("XDG_ACTIVATION_TOKEN", "")
+        try:
+            self.conn.call_sync(C.APP_ID, self.PATH, self.IFACE, "Show",
+                                GLib.Variant("(s)", (token,)), None,
+                                Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+            return True
+        except GLib.Error as e:
+            C.log(f"Sluice is already running but didn't answer: {e.message}")
+            return False
+
+    def attach(self, app):
+        self.app = app
+        if self.wanted:
+            app.show_window()
+
+    def _on_call(self, conn, sender, path, iface, method, params, invocation):
+        (token,) = params.unpack()
+        if token:
+            os.environ["XDG_ACTIVATION_TOKEN"] = token   # Qt picks it up when raising
+        self.wanted = True
+        if self.app is not None:
+            self.app.show_window()
+        invocation.return_value(None)
+
+
 def main():
     GLib.set_prgname(C.APP_ID)
+    single = SingleInstance()
+    if not os.environ.get("SLUICE_SCREENSHOT") and not single.acquire():
+        ok = "--tray" in sys.argv or single.show_other()
+        sys.exit(0 if ok else 1)
     app = SluiceApp(sys.argv)
+    single.attach(app)
     # The Tray needs app.win; MixerWindow.apply_snapshot needs app.tray, so the
     # window only starts listening once both exist (bus watch fires async).
     if "--tray" not in sys.argv:

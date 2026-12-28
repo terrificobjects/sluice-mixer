@@ -50,8 +50,13 @@ then runs the same setup.
   Uninstalled apps drop off the list by themselves.
 * **⟳ Reset** on any strip or bus reopens its device, for when a USB interface
   goes silent. ☰ → *Reset all devices* does all of them.
+* ☰ → **Reset USB…** (also in the tray menu) restarts a USB controller that
+  stopped responding, for when a headset or interface is plugged in but shows as
+  unplugged. It asks for your admin password (needs `polkit`). Sluice shows a
+  warning by itself when it sees this happen.
 * ☰ → **Settings…**: number of strips and buses, and how long a stopped
   window keeps its row.
+* Only one Sluice runs at a time: opening it again brings up the window you have.
 * The window follows Plasma's light or dark colour scheme.
 
 Routing lives in the engine, so closing the window (or quitting) keeps your sound
