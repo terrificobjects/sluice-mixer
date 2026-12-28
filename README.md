@@ -1,8 +1,8 @@
 # Sluice
 
-A Voicemeeter-style strip-and-bus audio mixer for **PipeWire** on **KDE Plasma**
-(Qt 6). Route every app, mic and virtual device where you want it, with faders,
-mute/solo and live meters.
+A strip-and-bus audio mixer for **PipeWire** on **KDE Plasma**, in the style of
+Voicemeeter. Send any app or mic to any output, with faders, mute/solo and live
+meters.
 
 ```
  app ──▶ Virtual A1/A2/A3 ──▶ [strip] ──A1──▶ [bus A1] ──▶ headphones
@@ -10,9 +10,17 @@ mute/solo and live meters.
  mic ──▶ [hardware strip] ──────────B1──▶ [bus B1] ──▶ Virtual B1 ──▶ Discord / OBS
 ```
 
-by nissanalgaib
+## Install
 
-## Install (Arch Linux)
+**Arch Linux:** download the `.pkg.tar.zst` from the
+[latest release](https://github.com/terrificobjects/sluice-mixer/releases/latest),
+then in that folder:
+
+```bash
+sudo pacman -U sluice-mixer-*.pkg.tar.zst
+```
+
+Or build it yourself:
 
 ```bash
 git clone https://github.com/terrificobjects/sluice-mixer.git
@@ -20,59 +28,72 @@ cd sluice-mixer/packaging/arch
 makepkg -si
 ```
 
-Then open **Sluice** from the app menu. A setup window asks before each step,
-and none of them need admin rights:
+**Other distros:** clone the repo and run `./install.sh`. It installs for your
+user only and needs `python-gobject`, `pyside6`, `gcc`, `pkg-config` and the
+PipeWire development files.
 
-1. **Create the virtual devices**: Virtual A1–A3 (outputs apps play into) and
-   Virtual B1–B3 (microphones apps record from). Restarts the audio system
-   once, about 2 seconds of silence.
-2. **Run the routing engine** (`sluice-engine`, a systemd *user* service) now and
-   at every login.
-3. **Tray icon at login.**
-4. **Make Virtual A1 the default output**, so app sound goes through Sluice.
+### First run
 
-Prefer the terminal? Run `sluice-setup` (or `sluice-setup --yes`).
-Check with `sluice-setup --status`; undo with `sluice-setup --undo`.
+Open **Sluice** from the app menu. It asks before each step, and none of them
+need admin rights:
 
-Other distros: `./install.sh` installs for your user only (needs
-`python-gobject`, `pyside6`, `gcc`, `pkg-config` and PipeWire development files),
-then runs the same setup.
+| Step | What it does |
+|---|---|
+| Virtual devices | Adds outputs Virtual A1–A3 and mics Virtual B1–B3 (about 2 seconds of silence) |
+| Routing engine | Runs in the background, now and at every login |
+| Tray icon | Starts at login |
+| Default output | Sends app sound to Virtual A1 |
 
-## Using it
+In a terminal, use `sluice-setup` instead (`--yes`, `--status` or `--undo`).
 
-* **Mixer tab**: hardware inputs (mics), virtual inputs (Virtual A1–A3), and the
-  master section. The A/B buttons on a strip send it to buses; A buses are your
-  real outputs (pick them under *Hardware Out*), B buses are the virtual mics.
-* **Apps tab**: add installed apps with **Add app…** and choose each app's
-  output and input. Sluice applies the choice every time the app plays or
-  records, also after a reboot. When two or more windows of an app play at once
-  (two browser tabs, say), each gets its own row with its own device.
-  Uninstalled apps drop off the list by themselves.
-* **⟳ Reset** on any strip or bus reopens its device, for when a USB interface
-  goes silent. ☰ → *Reset all devices* does all of them.
-* ☰ → **Reset USB…** (also in the tray menu) restarts a USB controller that
-  stopped responding, for when a headset or interface is plugged in but shows as
-  unplugged. It asks for your admin password (needs `polkit`). Sluice shows a
-  warning by itself when it sees this happen.
-* ☰ → **Settings…**: number of strips and buses, and how long a stopped
-  window keeps its row.
-* Only one Sluice runs at a time: opening it again brings up the window you have.
-* The window follows Plasma's light or dark colour scheme.
+## Use
 
-Routing lives in the engine, so closing the window (or quitting) keeps your sound
-working. ☰ → *Restart routing engine* if something looks stuck.
+**Mixer tab**
+
+- Pick your real outputs (A buses) under *Hardware Out*.
+- Press a strip's A buttons to hear it on those outputs.
+- Press its B buttons to send it to a virtual mic, then choose that mic in
+  Discord, OBS and so on.
+
+**Apps tab**
+
+- Click **Add app…** and choose the app's output and input. Sluice remembers them.
+- If several windows of an app play at once, each gets its own row and device.
+
+**Settings** (☰ → *Settings…*): how many strips and buses to show, and how long a
+stopped window keeps its row.
+
+Closing or quitting the window doesn't stop your sound: the routing engine keeps
+running.
+
+## Fix audio problems
+
+| Problem | Fix |
+|---|---|
+| One strip or bus is silent | **⟳** on that strip or bus |
+| Several are silent | ☰ → **Reset all devices** |
+| A USB device is plugged in but shows as unplugged | ☰ → **Reset USB…** |
+| Routing seems stuck | ☰ → **Restart routing engine** |
+
+**Reset USB** restarts a USB controller that stopped responding. Everything on
+that controller disconnects for a few seconds. It needs `polkit` and your admin
+password.
 
 ## Files
 
 | What | Where |
 |---|---|
-| Your mixer settings | `~/.config/sluice/state.json` |
+| Mixer settings | `~/.config/sluice/state.json` |
 | Virtual devices | `~/.config/pipewire/pipewire.conf.d/10-sluice-virtual-devices.conf` |
 | Engine log | `journalctl --user -u sluice-engine` |
 
 ## Uninstall
 
 ```bash
-sluice-setup --undo        # per user: devices, engine, tray icon
-sudo pacman -R sluice-mixer
+sluice-setup --undo            # removes the devices, engine and tray icon
+sudo pacman -R sluice-mixer    # or ./uninstall.sh if you used install.sh
 ```
+
+## License
+
+[GPL-3.0-or-later](LICENSE)
