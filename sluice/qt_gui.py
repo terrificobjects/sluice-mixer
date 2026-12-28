@@ -1593,7 +1593,7 @@ class MixerWindow(QMainWindow):
             "Hardware and virtual inputs, A (hardware) and B (virtual) buses, "
             "faders, mute/solo and live meters.<br><br>"
             "Routing runs in <tt>sluice-engine.service</tt> and keeps working "
-            "with this window closed.<br><br>by nissanalgaib")
+            "with this window closed.<br><br>by terrificobjects")
 
     def check_usb(self, force=False):
         """Say so when a device is missing because its USB controller died."""
