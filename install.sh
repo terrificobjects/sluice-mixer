@@ -47,7 +47,8 @@ mkdir -p "$APPDIR"/{sluice,bin,meter,data} "$BINDIR" "$UNITDIR" "$APPS" "$AUTOST
          "$ICONROOT/scalable/apps"
 cp "$SRC"/sluice/*.py "$APPDIR/sluice/"
 cp "$SRC"/bin/sluice "$SRC"/bin/sluice-engine "$SRC"/bin/sluice-setup "$APPDIR/bin/"
-cp "$SRC/meter/sluice-meter" "$APPDIR/meter/"
+# replace, not overwrite: an open window is still running the old one
+cp --remove-destination "$SRC/meter/sluice-meter" "$APPDIR/meter/"
 cp -r "$SRC/data/icons" "$APPDIR/data/"
 cp "$SRC/data/10-sluice-virtual-devices.conf" "$APPDIR/data/"
 cp "$SRC/README.md" "$APPDIR/" 2>/dev/null || true
