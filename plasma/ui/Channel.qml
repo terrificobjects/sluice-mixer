@@ -21,6 +21,10 @@ Rectangle {
         (section === "out" ? devices.outputs : devices.inputs) || []))
     readonly property string buses: isBus ? "[]" : JSON.stringify((mixer.state.buses || []).map(b => b.id))
     readonly property string title: isBus ? channelId : (info.name || "")
+    readonly property var playing: section !== "virtual" ? []
+        : (mixer.state.apps || []).filter(a => a.devices.includes(info.device))
+    // apps muted by the desktop: silent before they get to this strip
+    readonly property var silent: mixer.showsUnmute ? playing.filter(a => a.muted) : []
     readonly property string detail: {
         if (section === "master" || section === "virtualout") {
             const all = (devices.outputs || []).concat(devices.virtual_outputs || [])
@@ -28,8 +32,8 @@ Rectangle {
             return d ? d.name : "No device"
         }
         if (section !== "virtual") return ""
-        const on = (mixer.state.apps || []).filter(a => a.devices.includes(info.device))
-        return on.length ? "▶ " + on.map(a => a.name).join(", ") : "Nothing playing"
+        return playing.length ? "▶ " + playing.map(a => a.name + (a.muted ? " (muted)" : "")).join(", ")
+                              : "Nothing playing"
     }
     readonly property real level: mixer.levels ? (mixer.levels[channelId] || 0) : -1
     function change(c) { isBus ? mixer.setBus(channelId, c) : mixer.setStrip(channelId, c) }
@@ -48,7 +52,7 @@ Rectangle {
     component Detail: Text {
         text: ch.detail; textFormat: Text.PlainText; elide: Text.ElideRight
         font.pixelSize: 11
-        color: ch.detail[0] === "▶" ? ch.look.nameA : ch.look.muted
+        color: ch.playing.some(a => a.muted) ? ch.look.text : ch.detail[0] === "▶" ? ch.look.nameA : ch.look.muted
     }
     component Device: Picker {
         look: ch.look; entries: ch.entries; current: ch.info.device || ""
@@ -83,6 +87,13 @@ Rectangle {
         dim: ch.info.mute === true; wheelWorks: ch.wheelWorks
         onMoveTo: db => ch.change({gain_db: db})
     }
+    component Unmute: Press {
+        look: ch.look; lit: true; litColor: ch.look.mute
+        visible: ch.silent.length > 0
+        text: ch.silent.length === 1 ? "Unmute " + ch.silent[0].name : "Unmute apps"
+        what: "Unmute " + ch.silent.map(a => a.name).join(", ")
+        onClicked: ch.silent.forEach(a => ch.mixer.unmuteApp(a.id))
+    }
     component Db: Text { textFormat: Text.PlainText
         color: ch.look.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter
     }
@@ -93,6 +104,7 @@ Rectangle {
         anchors.fill: parent; anchors.margins: 8; spacing: 6
         Name { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
         Detail { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; visible: ch.detail !== "" }
+        Unmute { Layout.fillWidth: true; Layout.preferredWidth: 1 }
         Device { Layout.fillWidth: true; visible: ch.picks }
         Routes { Layout.fillWidth: true; visible: !ch.isBus }
         Volume { id: v1; orientation: Qt.Vertical; Layout.fillHeight: true; Layout.minimumHeight: 70; Layout.preferredHeight: 70
@@ -116,6 +128,7 @@ Rectangle {
             Device { Layout.fillWidth: true; visible: ch.picks && (ch.isBus || !ch.narrow) }
             Detail { Layout.maximumWidth: ch.width * 0.5; visible: ch.detail !== "" }
         }
+        Unmute { Layout.fillWidth: true; Layout.preferredWidth: 1 }
         Device { Layout.fillWidth: true; visible: ch.picks && !ch.isBus && ch.narrow }
         Routes { Layout.fillWidth: true; visible: !ch.isBus }
         RowLayout {

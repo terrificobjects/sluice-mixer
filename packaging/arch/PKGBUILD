@@ -1,6 +1,6 @@
 # Maintainer: terrificobjects
 pkgname=sluice-mixer
-_tag=2.9.9-beta1
+_tag=2.9.9-beta2
 pkgver=${_tag//-/}
 pkgrel=1
 pkgdesc="Strip-and-bus audio mixer for PipeWire and KDE Plasma"

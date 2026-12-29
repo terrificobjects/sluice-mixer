@@ -24,8 +24,11 @@ Rectangle {
         function setStrip(id, c) { f.backend.change("strips", id, JSON.stringify(c)) }
         function setBus(id, c) { f.backend.change("buses", id, JSON.stringify(c)) }
         function setRoute(id, bus, on) { f.backend.route(id, bus, on) }
+        readonly property bool showsUnmute: false     // the list at the top does
     }
     readonly property var apps: JSON.parse(f.backend.appsText)
+    readonly property string mutedApps: JSON.stringify((mixer.state.apps || []).filter(a => a.muted)
+                                                       .map(a => ({id: a.id, name: a.name})))
     readonly property string appIds: JSON.stringify(apps.rules.map(a => a.id))
 
     component Words: Text {
@@ -62,6 +65,25 @@ Rectangle {
         Go { Layout.fillWidth: true; visible: !mixer.ready; text: "Start the routing engine"
              goes: "start"; lit: true }
 
+        Repeater {
+            model: mixer.ready ? JSON.parse(f.mutedApps) : []
+            Rectangle {
+                id: warn
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: 38; radius: 8
+                color: look.faded(look.mute, 0.22); border.color: look.mute
+                RowLayout {
+                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 8
+                    Words { Layout.fillWidth: true; text: warn.modelData.name + " is muted outside the mixer" }
+                    Press {
+                        look: f.lookRef; text: "Unmute"; what: "Unmute " + warn.modelData.name
+                        onClicked: f.backend.unmuteApp(warn.modelData.id)
+                    }
+                }
+            }
+        }
+
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: 34; radius: 8; color: look.card
@@ -84,7 +106,7 @@ Rectangle {
             id: flick
             visible: mixer.ready
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(body.height, f.maxHeight - 175)
+            Layout.preferredHeight: Math.min(body.height, f.maxHeight - 175 - 48 * JSON.parse(f.mutedApps).length)
             contentHeight: body.height
             interactive: contentHeight > height + 1
             clip: true; boundsBehavior: Flickable.StopAtBounds

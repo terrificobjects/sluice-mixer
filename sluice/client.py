@@ -63,6 +63,9 @@ class Sluice:
     def move_app(self, app, device):
         self._call("MoveApp", GLib.Variant("(ss)", (app, device)))
 
+    def mute_app(self, app, mute=True):
+        self._call("MuteApp", GLib.Variant("(sb)", (app, mute)))
+
     def watch(self, callback):
         """Call callback(state) after every change. Needs a running GLib main loop."""
         return self.bus.signal_subscribe(

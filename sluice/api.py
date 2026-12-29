@@ -42,6 +42,10 @@ XML = f"""
       <arg type="s" name="app" direction="in"/>
       <arg type="s" name="device" direction="in"/>
     </method>
+    <method name="MuteApp">
+      <arg type="s" name="app" direction="in"/>
+      <arg type="b" name="mute" direction="in"/>
+    </method>
     <signal name="StateChanged">
       <arg type="s" name="state"/>
     </signal>
@@ -113,7 +117,8 @@ class Api:
             "buses": [{"id": b, "kind": "hardware" if b.startswith("A") else "virtual",
                        "device": st["buses"][b]["device"], "gain_db": st["buses"][b]["gain_db"],
                        "mute": st["buses"][b]["mute"]} for b in buses],
-            "apps": [{"id": a["key"], "name": a["name"], "devices": a["sinks"]}
+            "apps": [{"id": a["key"], "name": a["name"], "devices": a["sinks"],
+                      "muted": a["muted"]}
                      for a in self.engine.apps],
             "devices": {"outputs": self._devices("hw_sinks"),
                         "inputs": self._devices("hw_sources"),
@@ -174,6 +179,10 @@ class Api:
                          for e in inv.get(k, [])], "output device")
         self.engine.apply_patch({"move_apps": {app: device}})
 
+    def mute_app(self, app, mute):
+        _one_of(app, [a["key"] for a in self.engine.apps], "playing app")
+        self.engine.apply_patch({"mute_apps": {app: mute}})
+
     def _device(self, v, kind):
         """A device id, or "" for none."""
         if v == "":
@@ -189,7 +198,8 @@ class Api:
                 inv.return_value(GLib.Variant("(s)", (json.dumps(self.state()),)))
                 return
             {"SetStrip": self.set_strip, "SetBus": self.set_bus,
-             "SetRoute": self.set_route, "MoveApp": self.move_app}[method](*args)
+             "SetRoute": self.set_route, "MoveApp": self.move_app,
+             "MuteApp": self.mute_app}[method](*args)
             inv.return_value(None)
         except ApiError as e:
             inv.return_dbus_error(ERROR, str(e))

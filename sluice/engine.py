@@ -276,6 +276,10 @@ class Engine:
         if isinstance(moves, dict):
             for key, sink in moves.items():
                 self.move_app(str(key), str(sink))
+        mutes = patch.get("mute_apps")
+        if isinstance(mutes, dict):
+            for key, mute in mutes.items():
+                self.mute_app(str(key), bool(mute))
         st = self.state
         clean = {}
         if "hw_strip_count" in patch:
@@ -518,9 +522,10 @@ class Engine:
             if group.startswith("loopback"):   # half of a virtual device
                 continue
             info = self.app_info(p)
-            a = apps.setdefault(info["key"], dict(info, streams=[], sinks=set()))
+            a = apps.setdefault(info["key"], dict(info, streams=[], sinks=set(), muted=False))
             a["streams"].append({"id": nid, "serial": p.get("object.serial")})
             a["sinks"] |= linked.get(nid, set())
+            a["muted"] |= bool(g.node_volume(nid)[1])   # by the desktop or the app itself
         out = []
         for a in apps.values():
             a["streams"].sort(key=lambda s: s["id"])
@@ -616,7 +621,8 @@ class Engine:
         out_ok = {e["name"] for e in inv["hw_sinks"] + inv["virtual_sinks"]}
         in_ok = {e["name"] for e in inv["hw_sources"] + inv["virtual_sources"]}
         devices = self._stream_devices()
-        status = {rid: {"playing": False, "recording": False, "outputs": [], "inputs": []}
+        status = {rid: {"playing": False, "recording": False, "muted": False,
+                        "outputs": [], "inputs": []}
                   for rid in rules}
         listed = {r["desktop_id"] for r in rules.values()}
         unlisted = {}
@@ -652,6 +658,7 @@ class Engine:
                 "active": active, "media": str(p.get("media.name") or "")})
             s = status[rid]
             s["playing" if out else "recording"] = True
+            s["muted"] |= out and bool(self.graph.node_volume(nid)[1])
             bucket = s["outputs" if out else "inputs"]
             bucket.extend(d for d in cur if d not in bucket)
 
@@ -888,6 +895,19 @@ class Engine:
         C.log(f"moving {app['name']} ({len(app['streams'])} stream(s)) to {sink}")
         for s in app["streams"]:
             self.move_stream(s["id"], sink)
+
+    def mute_app(self, key, mute):
+        """The app's own mute, which the desktop can set too. It comes before
+        the strips. WirePlumber remembers it for the app's next streams."""
+        app = next((a for a in self.apps if a["key"] == key), None)
+        if app is None:
+            C.log(f"mute: no program {key!r} is playing")
+            return
+        C.log(f"{'muting' if mute else 'unmuting'} {app['name']}")
+        for s in app["streams"]:
+            if bool(self.graph.node_volume(s["id"])[1]) != mute:
+                self.run(["pw-cli", "set-param", str(s["id"]), "Props",
+                          f"{{ mute: {'true' if mute else 'false'} }}"])
 
     def strip_source_ports(self, sid):
         g = self.graph

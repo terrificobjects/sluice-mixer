@@ -27,6 +27,7 @@ sluicectl mute hw1 toggle             # on, off or toggle
 sluicectl solo "Virtual A2" on
 sluicectl route "Virtual A2" B1 on
 sluicectl move Firefox "Virtual A2"
+sluicectl mute-app Firefox off        # undo a mute made outside Sluice
 sluicectl watch                       # a line of JSON after every change
 ```
 
@@ -76,6 +77,7 @@ GLib.MainLoop().run()
 | `SetBus` | `s` bus, `a{sv}` changes | Changes a bus's settings |
 | `SetRoute` | `s` strip, `s` bus, `b` on | Connects or disconnects a strip and a bus |
 | `MoveApp` | `s` app, `s` device | Moves a playing app to another output |
+| `MuteApp` | `s` app, `b` mute | Mutes or unmutes a playing app itself, before its strip. Since 2.9.9-beta2 |
 
 The signal `StateChanged` (`s`) carries the new state after every change. The
 properties are `ApiVersion` (`u`) and `SluiceVersion` (`s`).
@@ -115,7 +117,7 @@ gdbus call --session --dest io.sluice.Engine --object-path /io/sluice/Api \
   ],
   "apps": [
     {"id": "Music Player|musicplayer", "name": "Music Player",
-     "devices": ["virtual_input_2"]}
+     "devices": ["virtual_input_2"], "muted": false}
   ],
   "devices": {
     "outputs": [{"id": "alsa_output.usb-headset", "name": "Headphones"}],
@@ -128,4 +130,5 @@ gdbus call --session --dest io.sluice.Engine --object-path /io/sluice/Api \
 
 - A strip or bus without a device has `"device": null`.
 - `apps` lists only the apps playing now. Treat an app's id as opaque text.
+  `muted` is the app's own mute, which the desktop can also set.
 - Level meters aren't in the API yet.

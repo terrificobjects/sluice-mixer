@@ -35,7 +35,7 @@ to set up your audio. Before anything changes, it shows you the result:
 Run it again to update or to change your choices.
 
 **Quick Access and the desktop widgets are in the beta.** Get its installer from
-[2.9.9-beta1](https://github.com/terrificobjects/sluice-mixer/releases/tag/v2.9.9-beta1).
+[2.9.9-beta2](https://github.com/terrificobjects/sluice-mixer/releases/tag/v2.9.9-beta2).
 
 ### Other ways to install
 
@@ -151,6 +151,7 @@ load the new widgets.
 | Problem | Fix |
 |---|---|
 | One input or output is silent | **⟳** on that input or output |
+| One app is silent, and Sluice says it is muted | Click **Unmute**. The mute was made outside Sluice, for example with the speaker icon on the app's taskbar button |
 | Several are silent | Menu → **Reset all devices** |
 | A USB device is plugged in but shows as unplugged | Menu → **Reset USB…** |
 | Routing seems stuck | Menu → **Restart routing engine** |

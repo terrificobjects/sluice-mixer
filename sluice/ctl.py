@@ -60,7 +60,8 @@ def show(st):
         print("Playing now")
         for a in st["apps"]:
             print(f"  {a['id']:<18} {a['name']:<16} on "
-                  + (", ".join(names.get(d, d) for d in a["devices"]) or "nothing"))
+                  + (", ".join(names.get(d, d) for d in a["devices"]) or "nothing")
+                  + ("  muted" if a.get("muted") else ""))
 
 
 def parser():
@@ -86,6 +87,9 @@ def parser():
     c = sub.add_parser("move", help="move a playing app to another output")
     c.add_argument("app", metavar="APP")
     c.add_argument("device", metavar="DEVICE")
+    c = sub.add_parser("mute-app", help="mute or unmute a playing app itself")
+    c.add_argument("app", metavar="APP")
+    c.add_argument("to", choices=("on", "off", "toggle"), nargs="?", default="toggle")
     sub.add_parser("watch", help="print the state as one line of JSON after every change")
     return p
 
@@ -117,6 +121,9 @@ def run(a):
         app = find(st["apps"], a.app, "playing app")
         dev = find(st["devices"]["virtual_inputs"] + st["devices"]["outputs"], a.device, "output")
         s.move_app(app["id"], dev["id"])
+    elif a.cmd == "mute-app":
+        app = find(st["apps"], a.app, "playing app")
+        s.mute_app(app["id"], onoff(a.to, app["muted"]))
     elif a.cmd == "watch":
         s.watch(lambda new: print(json.dumps(new), flush=True))
         print(json.dumps(st), flush=True)

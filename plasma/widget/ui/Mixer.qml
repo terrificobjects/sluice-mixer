@@ -12,6 +12,8 @@ QtObject {
     function setStrip(id, changes) { queue("SetStrip", id, changes) }
     function setBus(id, changes) { queue("SetBus", id, changes) }
     function setRoute(id, bus, on) { call("SetRoute", [id, bus, on]) }
+    function unmuteApp(id) { call("MuteApp", [id, false]) }
+    readonly property bool showsUnmute: true
 
     // a moving fader sends at most 25 changes a second
     function queue(method, id, changes) {

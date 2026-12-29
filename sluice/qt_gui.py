@@ -368,6 +368,16 @@ class DevicePicker(NoWheelCombo):
 
 # ===================================================================== strip
 
+def muted_apps(snap):
+    return [a for a in (snap or {}).get("apps", []) if a.get("muted")]
+
+
+def muted_text(apps):
+    names = ", ".join(a["name"] for a in apps)
+    return (f"{names} {'is' if len(apps) == 1 else 'are'} muted outside the mixer, "
+            "so you can't hear " + ("it." if len(apps) == 1 else "them."))
+
+
 def plain_label(text=""):
     """For text that other programs choose (app names, web page titles):
     shown as it is, never as formatted text."""
@@ -515,7 +525,8 @@ class Strip(QFrame):
                 d["name"] == s.get("source") for d in inv["hw_sources"])
         else:
             sink = s.get("sink", "")
-            apps = [a["name"] for a in snap.get("apps", []) if sink in a["sinks"]]
+            apps = [("Muted: " if a.get("muted") else "") + a["name"]
+                    for a in snap.get("apps", []) if sink in a["sinks"]]
             if apps:
                 text = "▶ " + ", ".join(apps)
                 self.sub.setToolTip(plain_tip("Playing here: " + ", ".join(apps)
@@ -721,11 +732,13 @@ class AppRow(QFrame):
         if st.get("playing"):
             outs = ", ".join(device_label(snap, d) for d in st.get("outputs", [])) or "…"
             bits.append(f"▶ playing on {outs}")
+        if st.get("muted"):
+            bits.append("muted by the desktop or the app")
         if st.get("recording"):
             ins = ", ".join(device_label(snap, d) for d in st.get("inputs", [])) or "…"
             bits.append(f"● recording from {ins}")
         self.status.setText("   ".join(bits) if bits else "not playing right now – settings apply when it does")
-        set_tone(self.status, "good" if bits else "muted")
+        set_tone(self.status, "warn" if st.get("muted") else "good" if bits else "muted")
         self.out_combo.update_choices(device_choices(snap, "out"), rule.get("output"))
         self.in_combo.update_choices(device_choices(snap, "in"), rule.get("input"))
 
@@ -1350,6 +1363,19 @@ class MixerWindow(QMainWindow):
         self.usb_gone = None
         root.addWidget(self.usb_banner)
 
+        self.muted_banner = QWidget()
+        ml = QHBoxLayout(self.muted_banner)
+        ml.setContentsMargins(0, 0, 0, 0)
+        self.muted_msg = plain_label()
+        self.muted_msg.setObjectName("banner")
+        self.muted_msg.setWordWrap(True)
+        ml.addWidget(self.muted_msg, 1)
+        unmute = QPushButton("Unmute")
+        unmute.clicked.connect(lambda: self.unmute_apps(muted_apps(self.snap)))
+        ml.addWidget(unmute)
+        self.muted_banner.hide()
+        root.addWidget(self.muted_banner)
+
         body = QWidget()
         self.body = QHBoxLayout(body)
         self.body.setContentsMargins(0, 0, 0, 0)
@@ -1446,6 +1472,7 @@ class MixerWindow(QMainWindow):
             p.update_devices(inv["hw_sinks"], st["buses"][bid].get("device"))
         self.update_meter_ports()
         self.app.tray.update_from(snap)
+        self.check_muted()
         self.check_usb()
 
     def update_meter_ports(self):
@@ -1489,6 +1516,8 @@ class MixerWindow(QMainWindow):
 
     def set_engine_up(self, up):
         self.banner.setVisible(not up)
+        if not up:
+            self.muted_banner.hide()
         self.engine_dot.setProperty("up", bool(up))
         repolish(self.engine_dot)
         self.engine_dot.setToolTip("Routing engine running" if up
@@ -1598,6 +1627,16 @@ class MixerWindow(QMainWindow):
             "Routing runs in <tt>sluice-engine.service</tt> and keeps working "
             "with this window closed.<br><br>by terrificobjects")
 
+    def check_muted(self):
+        """An app muted by the desktop is silent before it gets to a strip."""
+        apps = muted_apps(self.snap)
+        if apps:
+            self.muted_msg.setText(muted_text(apps))
+        self.muted_banner.setVisible(bool(apps))
+
+    def unmute_apps(self, apps):
+        self.send({"mute_apps": {a["key"]: False for a in apps}})
+
     def check_usb(self, force=False):
         """Say so when a device is missing because its USB controller died."""
         gone = missing_devices(self.snap)
@@ -1703,6 +1742,7 @@ class Tray(QSystemTrayIcon):
             return
         st, lay = snap["state"], snap["layout"]
         sig = json.dumps([lay, st.get("app_rules"), snap.get("app_status"),
+                          [a["key"] for a in muted_apps(snap)],
                           [(r, [(w["id"], w["device"], w["active"]) for w in ws])
                            for r, ws in snap.get("app_windows", {}).items()],
                           {k: (v["label"], v["routes"], v["mute"]) for k, v in st["strips"].items()},
@@ -1750,6 +1790,10 @@ class Tray(QSystemTrayIcon):
         snap = self.snap
         if snap and self.engine_up:
             st, lay = snap["state"], snap["layout"]
+            for a in muted_apps(snap):
+                patch = {"mute_apps": {a["key"]: False}}
+                act = m.addAction(QIcon.fromTheme("audio-volume-muted"), f"Unmute {a['name']}")
+                act.setData(json.dumps(["send", patch, patch]))
             m.addSection("Apps")
             rules = st.get("app_rules", {})
             status = snap.get("app_status", {})

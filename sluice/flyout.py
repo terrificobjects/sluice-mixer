@@ -105,7 +105,8 @@ class Backend(QObject):
             "buses": [{"id": b, "kind": "hardware" if b in lay["hw_buses"] else "virtual",
                        "device": st["buses"][b].get("device"), "gain_db": st["buses"][b]["gain_db"],
                        "mute": st["buses"][b]["mute"]} for b in buses],
-            "apps": [{"name": a["name"], "devices": a["sinks"]} for a in snap.get("apps", [])],
+            "apps": [{"id": a["key"], "name": a["name"], "devices": a["sinks"],
+                      "muted": bool(a.get("muted"))} for a in snap.get("apps", [])],
             "devices": {"outputs": devices("hw_sinks"), "inputs": devices("hw_sources"),
                         "virtual_outputs": devices("virtual_sources")},
         }), self.stateChanged)
@@ -168,6 +169,10 @@ class Backend(QObject):
         routes = set(self.snap["state"]["strips"][sid]["routes"] if waiting is None else waiting)
         (routes.add if on else routes.discard)(bus)
         self.app.win.send({"strips": {sid: {"routes": sorted(routes)}}})
+
+    @Slot(str)
+    def unmuteApp(self, key):
+        self.app.win.send({"mute_apps": {key: False}})
 
     @Slot(str, str, str)
     def rule(self, rid, field, device):
